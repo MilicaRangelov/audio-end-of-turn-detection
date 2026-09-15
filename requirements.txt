@@ -1,5 +1,10 @@
-# PyTorch se instalira posebno, sa CUDA 12.8 wheel-om (RTX 5070 = Blackwell, sm_120):
-#   pip install torch==2.11.0 torchvision==0.26.0 torchaudio==2.11.0 
-#             --index-url https://download.pytorch.org/whl/cu128
+# PyTorch is installed separately with the CUDA 12.8 wheel (RTX 5070 = Blackwell, sm_120):
+#   pip install torch==2.11.0 torchvision==0.26.0 torchaudio==2.11.0 \
+#       --index-url https://download.pytorch.org/whl/cu128
 
 huggingface_hub>=1.30
+pyarrow>=25
+soundfile>=0.14
+onnxruntime>=1.29
+transformers>=5.17
+safetensors
