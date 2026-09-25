@@ -54,6 +54,9 @@ def main() -> int:
     parser.add_argument("--group-by", nargs="*", default=["language", "dataset"])
     parser.add_argument("--align", choices=["right", "left"], default="right",
                         help="which end of a too-long clip to keep")
+    parser.add_argument("--preproc", choices=["ours", "smart-turn"], default="ours",
+                        help="'smart-turn' reproduces WhisperFeatureExtractor: pad short "
+                             "clips on the RIGHT and normalise the waveform")
     parser.add_argument("--batch", type=int, default=64)
     parser.add_argument("--limit", type=int, default=None, help="stop after N samples")
     parser.add_argument("--threshold", type=float, default=0.5)
@@ -95,7 +98,11 @@ def main() -> int:
         model_name = args.model
         print(f"model  : {Path(args.model).name}  input {input_name} {session.get_inputs()[0].shape}")
     print(f"data   : {args.data}")
-    print(f"align  : {args.align}   features on {mel_device}\n")
+    pad_side = "end" if args.preproc == "smart-turn" else None
+    normalize = args.preproc == "smart-turn"
+    print(f"align  : {args.align}  preproc {args.preproc} "
+          f"(pad {pad_side or chr(39) + chr(39)}, normalize {normalize})")
+    print(f"feats  : {mel_device}")
 
     all_logits: list[np.ndarray] = []
     all_labels: list[np.ndarray] = []
@@ -109,6 +116,8 @@ def main() -> int:
         meta_columns=tuple(args.group_by),
         batch_size=args.batch,
         align=args.align,
+        pad_side=pad_side,
+        normalize=normalize,
         limit=args.limit,
     ):
         features = log_mel(batch.audio, device=mel_device).cpu().numpy().astype(np.float32)
@@ -164,6 +173,7 @@ def main() -> int:
                     "model": str(model_name),
                     "data": str(args.data),
                     "align": args.align,
+                    "preproc": args.preproc,
                     "output_mode": mode,
                     "threshold": args.threshold,
                     "samples": int(labels.size),

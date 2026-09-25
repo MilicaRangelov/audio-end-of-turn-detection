@@ -91,6 +91,13 @@ def main() -> int:
     parser.add_argument("--encoder-lr", type=float)
     parser.add_argument("--batch", type=int, default=64)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--select", choices=["auc_pr", "fp_at_5_fn", "val_loss"],
+                        default="fp_at_5_fn",
+                        help="which validation metric picks best.pt. FP at 5 pct FN is the "
+                             "deployment operating point and is the default; AUC-PR "
+                             "averages over all thresholds and can disagree with it.")
+    parser.add_argument("--save-every-epoch", action="store_true",
+                        help="also keep epoch-NN.pt for every epoch")
     parser.add_argument("--no-amp", action="store_true")
     parser.add_argument("--whisper", default=str(WHISPER))
     args = parser.parse_args()
@@ -170,7 +177,16 @@ def main() -> int:
                           val_by_language={k.split("=", 1)[1]: {"acc": v.accuracy, "auc_pr": v.auc_pr, "fp_at_5_fn": v.fp_at_5_fn}
                                            for k, v in result.groups.items()})
             line += f"  | val loss {val_loss:.4f}  acc {result.accuracy * 100:6.2f}%  AUC-PR {result.auc_pr:.4f}  FP@5FN {result.fp_at_5_fn * 100:.2f}%"
-            score = result.auc_pr
+            # Higher is better for auc_pr; lower is better for the other two, so negate.
+            if args.select == "auc_pr":
+                score = result.auc_pr
+            elif args.select == "fp_at_5_fn":
+                score = -result.fp_at_5_fn
+            else:
+                score = -val_loss
+            if args.save_every_epoch:
+                torch.save({"model": model.state_dict(), "config": cfg, "epoch": epoch},
+                           out / f"epoch-{epoch:02d}.pt")
             if score > best_val:
                 best_val, best_key = score, epoch
                 torch.save({"model": model.state_dict(), "config": cfg, "epoch": epoch}, out / "best.pt")

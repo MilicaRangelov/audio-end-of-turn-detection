@@ -29,22 +29,49 @@ def resample(audio: np.ndarray, src_rate: int, dst_rate: int) -> np.ndarray:
     return np.interp(x_out, np.arange(audio.shape[0]), audio).astype(np.float32)
 
 
-def fit_window(audio: np.ndarray, align: str = "right") -> np.ndarray:
+def zero_mean_unit_var(audio: np.ndarray, eps: float = 1e-7) -> np.ndarray:
+    """Normalise a waveform to zero mean and unit variance.
+
+    This is what transformers' WhisperFeatureExtractor does when
+    `do_normalize=True`, applied to the real samples only - before any padding.
+    """
+    return ((audio - audio.mean()) / np.sqrt(audio.var() + eps)).astype(np.float32)
+
+
+def fit_window(
+    audio: np.ndarray, align: str = "right", pad_side: str | None = None, normalize: bool = False
+) -> np.ndarray:
     """Pad or trim to exactly WINDOW_SAMPLES.
 
-    align="right" keeps the END of the clip and pads silence in front. This is
-    what an endpointing model wants: the decision depends on how the utterance
-    just ended, so the informative part must never be the part that is cut.
+    Two independent decisions, which are easy to conflate:
 
-    align="left" keeps the START and pads silence after it, which is what
-    Whisper itself does for transcription.
+    align     which end of a TOO-LONG clip to keep. "right" keeps the end, and
+              that is what an endpointing model needs: the decision depends on
+              how the utterance just finished, so the informative part must
+              never be the part that is cut.
+    pad_side  where the padding goes for a TOO-SHORT clip. Defaults to the side
+              opposite the kept audio ("start" for align="right"), which puts
+              the speech flush against the end of the window.
+
+    smart-turn-v3 uses align="right" with pad_side="end" and normalize=True,
+    because WhisperFeatureExtractor pads on the right by default. Matching it
+    matters when comparing against that model - the position of speech inside
+    the window is part of what the model learned.
     """
+    if pad_side is None:
+        pad_side = "start" if align == "right" else "end"
+
     n = audio.shape[0]
+    if n > WINDOW_SAMPLES:
+        audio = audio[-WINDOW_SAMPLES:] if align == "right" else audio[:WINDOW_SAMPLES]
+        n = WINDOW_SAMPLES
+
+    if normalize:
+        audio = zero_mean_unit_var(audio)
+
     if n == WINDOW_SAMPLES:
         return audio.astype(np.float32, copy=False)
-    if n > WINDOW_SAMPLES:
-        return (audio[-WINDOW_SAMPLES:] if align == "right" else audio[:WINDOW_SAMPLES]).astype(
-            np.float32, copy=False
-        )
+
     pad = np.zeros(WINDOW_SAMPLES - n, dtype=np.float32)
-    return np.concatenate([pad, audio] if align == "right" else [audio, pad]).astype(np.float32)
+    parts = [pad, audio] if pad_side == "start" else [audio, pad]
+    return np.concatenate(parts).astype(np.float32)

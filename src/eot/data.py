@@ -40,6 +40,8 @@ def iter_batches(
     meta_columns: tuple[str, ...] = (),
     batch_size: int = 64,
     align: str = "right",
+    pad_side: str | None = None,
+    normalize: bool = False,
     limit: int | None = None,
     workers: int = 8,
 ) -> Iterator[Batch]:
@@ -48,7 +50,7 @@ def iter_batches(
     seen = 0
 
     def prepare(raw: bytes) -> np.ndarray:
-        return fit_window(decode(raw), align=align)
+        return fit_window(decode(raw), align=align, pad_side=pad_side, normalize=normalize)
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for path in parquet_files(root):
