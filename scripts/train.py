@@ -32,13 +32,12 @@ from pathlib import Path
 import numpy as np
 import torch
 import torch.nn.functional as F
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, WeightedRandomSampler
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from eot.cache import open_cache  # noqa: E402
-from eot.dataset import CacheDataset  # noqa: E402
+from eot.dataset import open_datasets  # noqa: E402
 from eot.metrics import HEADER, evaluate  # noqa: E402
 from eot.model import EotModel  # noqa: E402
 
@@ -52,7 +51,7 @@ GATE_DEFAULTS = {
 }
 
 
-def run_eval(model, loader, cache, device, amp_dtype) -> tuple[dict, float]:
+def run_eval(model, loader, dataset, device, amp_dtype) -> tuple[dict, float]:
     model.eval()
     logits, labels, rows = [], [], []
     with torch.no_grad(), torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=amp_dtype is not None):
@@ -65,7 +64,10 @@ def run_eval(model, loader, cache, device, amp_dtype) -> tuple[dict, float]:
     rows = torch.cat(rows).numpy()
     probs = 1.0 / (1.0 + np.exp(-logits))
     loss = float(F.binary_cross_entropy_with_logits(torch.from_numpy(logits), torch.from_numpy(labels.astype(np.float32))))
-    result = evaluate(labels, probs, groups={"language": cache.column("language")[rows]})
+    groups = {"language": dataset.column("language")[rows]}
+    if len(getattr(dataset, "caches", [])) > 1:
+        groups["corpus"] = dataset.column("corpus")[rows]
+    result = evaluate(labels, probs, groups=groups)
     return result, loss
 
 
@@ -82,8 +84,17 @@ def print_result(result, title: str) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--gate", choices=list(GATE_DEFAULTS), required=True)
-    parser.add_argument("--train", required=True, help="training cache dir")
-    parser.add_argument("--val", default=None, help="validation cache dir")
+    parser.add_argument("--train", required=True, nargs="+", metavar="CACHE",
+                        help="one or more training cache dirs")
+    parser.add_argument("--val", default=None, nargs="+", metavar="CACHE",
+                        help="one or more validation cache dirs")
+    parser.add_argument("--mix", type=float, nargs="+", metavar="SHARE", default=None,
+                        help="target batch share per training cache, e.g. --mix 0.6 0.4. "
+                             "Without it each corpus contributes in proportion to its size, "
+                             "so a small corpus barely affects the gradient.")
+    parser.add_argument("--epoch-size", type=int, default=None,
+                        help="samples drawn per epoch when --mix is used "
+                             "(default: total rows across caches)")
     parser.add_argument("--out", default=None, help="run dir (default runs/gate-<X>-<timestamp>)")
     parser.add_argument("--epochs", type=int)
     parser.add_argument("--limit", type=int, help="use only the first N training rows")
@@ -115,17 +126,29 @@ def main() -> int:
     out = Path(args.out) if args.out else REPO_ROOT / "runs" / f"gate-{args.gate}-{time.strftime('%Y%m%d-%H%M%S')}"
     out.mkdir(parents=True, exist_ok=True)
 
-    train_cache = open_cache(args.train)
-    rows = np.arange(len(train_cache))
-    if cfg["limit"]:
-        rows = rows[: cfg["limit"]]
-    train_ds = CacheDataset(train_cache, rows)
-    train_loader = DataLoader(train_ds, batch_size=args.batch, shuffle=True, drop_last=False, pin_memory=True)
+    train_ds = open_datasets(args.train)
+    weights = train_ds.mixture_weights(args.mix)
 
-    val_cache = val_loader = None
+    if cfg["limit"]:
+        # Gate A only: a small fixed slice, so sampling and mixing do not apply.
+        from torch.utils.data import Subset
+
+        train_loader = DataLoader(Subset(train_ds, range(min(cfg["limit"], len(train_ds)))),
+                                  batch_size=args.batch, shuffle=True, pin_memory=True)
+    elif weights is not None:
+        epoch_size = args.epoch_size or len(train_ds)
+        sampler = WeightedRandomSampler(
+            torch.as_tensor(weights, dtype=torch.double), num_samples=epoch_size, replacement=True
+        )
+        train_loader = DataLoader(train_ds, batch_size=args.batch, sampler=sampler, pin_memory=True)
+    else:
+        train_loader = DataLoader(train_ds, batch_size=args.batch, shuffle=True,
+                                  drop_last=False, pin_memory=True)
+
+    val_ds = val_loader = None
     if args.val:
-        val_cache = open_cache(args.val)
-        val_loader = DataLoader(CacheDataset(val_cache), batch_size=args.batch * 2, shuffle=False, pin_memory=True)
+        val_ds = open_datasets(args.val)
+        val_loader = DataLoader(val_ds, batch_size=args.batch * 2, shuffle=False, pin_memory=True)
 
     model = EotModel(args.whisper, freeze_encoder=cfg["freeze"]).to(device)
     optimiser = torch.optim.AdamW(model.parameter_groups(cfg["head_lr"], cfg["encoder_lr"]), weight_decay=0.01)
@@ -135,7 +158,13 @@ def main() -> int:
     )
 
     print(f"gate {args.gate}: {cfg}")
-    print(f"train rows {len(train_ds):,}  val rows {len(val_cache) if val_cache else 0:,}  "
+    print(f"train: {train_ds.describe()}")
+    if args.mix:
+        print(f"  mixed to shares {list(args.mix)} over {len(train_loader) * args.batch:,} "
+              f"samples per epoch (with replacement)")
+    if val_ds is not None:
+        print(f"val:   {val_ds.describe()}")
+    print(f"train rows {len(train_ds):,}  val rows {len(val_ds) if val_ds else 0:,}  "
           f"trainable params {model.trainable_parameters():,}  device {device}  amp {amp_dtype}")
     print(f"run dir {out}\n")
 
@@ -171,7 +200,7 @@ def main() -> int:
         line = f"epoch {epoch:>3}  loss {record['train_loss']:.4f}  acc {record['train_acc'] * 100:6.2f}%  {record['seconds']:.0f}s"
 
         if val_loader is not None:
-            result, val_loss = run_eval(model, val_loader, val_cache, device, amp_dtype)
+            result, val_loss = run_eval(model, val_loader, val_ds, device, amp_dtype)
             record.update(val_loss=val_loss, val_acc=result.accuracy, val_auc_pr=result.auc_pr,
                           val_fp_at_5_fn=result.fp_at_5_fn,
                           val_by_language={k.split("=", 1)[1]: {"acc": v.accuracy, "auc_pr": v.auc_pr, "fp_at_5_fn": v.fp_at_5_fn}
@@ -206,7 +235,13 @@ def main() -> int:
         if not ok:
             print("  -> labels or tensors are misaligned; do not proceed to Gate B.")
     elif val_loader is not None:
-        print(f"GATE {args.gate}: best validation AUC-PR {best_val:.4f} at epoch {best_key}  (chance = ~0.5)")
+        # `best_val` is the selection score, which is negated for the
+        # lower-is-better metrics, so report the metric's own value.
+        shown = best_val if args.select == "auc_pr" else -best_val
+        note = {"auc_pr": "chance = ~0.5", "fp_at_5_fn": "lower is better",
+                "val_loss": "lower is better"}[args.select]
+        print(f"GATE {args.gate}: best validation {args.select} {shown:.4f} "
+              f"at epoch {best_key}  ({note})")
     print(f"artifacts: {out}")
     return 0
 

@@ -112,7 +112,15 @@ def iter_test(cls: str):
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--name", required=True)
-    parser.add_argument("--split", choices=["train", "test"], default="train")
+    parser.add_argument("--split", choices=["train", "test"], default="train",
+                        help="which Easy-Turn release to read: the training shards, or the "
+                             "published test set")
+    parser.add_argument("--use-split", choices=["train", "val", "test"], default=None,
+                        help="keep only clips assigned to this split by "
+                             "data/easyturn_splits.json (from scripts/split_easyturn.py). "
+                             "Required for any honest evaluation of a model trained on "
+                             "Easy-Turn: without it, splits share conversations and speakers.")
+    parser.add_argument("--split-manifest", default=str(REPO_ROOT / "data" / "easyturn_splits.json"))
     parser.add_argument("--classes", nargs="+", default=list(LABELS))
     parser.add_argument("--per-class", type=int, default=0, help="clips per class; 0 = all")
     parser.add_argument("--tail", type=float, default=DECISION_DELAY_S, help="seconds of noise-floor tail to append")
@@ -133,9 +141,23 @@ def main() -> int:
     # phase 1: choose clips, then read only those.
     selected: list[tuple[str, str, bytes, str, str]] = []
     print(f"phase 1: reading {args.split} clips")
+    assignment: dict[str, str] | None = None
+    if args.use_split:
+        manifest_path = Path(args.split_manifest)
+        if not manifest_path.exists():
+            sys.exit(f"{manifest_path} not found - run scripts/split_easyturn.py first")
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        assignment = manifest["splits"]
+        print(f"  using split '{args.use_split}' from {manifest_path.name} "
+              f"({len(assignment):,} keys, unit: {manifest['unit']})")
+
     for cls in args.classes:
         if args.split == "train":
             keys = list_train(cls)
+            if assignment is not None:
+                before = len(keys)
+                keys = [(k, t) for k, t in keys if assignment.get(k) == args.use_split]
+                print(f"  {cls:<12} {before:,} -> {len(keys):,} clips after split filter")
             if args.per_class and len(keys) > args.per_class:
                 keys = rng.sample(keys, args.per_class)
             items = [(uid, spk, wav, src, cls) for uid, spk, wav, src in read_train(keys)]
@@ -176,6 +198,7 @@ def main() -> int:
     meta = {
         "name": args.name, "source": "ASLP-lab/Easy-Turn", "split": args.split, "classes": args.classes,
         "per_class": args.per_class, "tail_s": args.tail, "seed": args.seed, "rows": len(rows),
+        "use_split": args.use_split, "split_manifest": args.split_manifest if args.use_split else None,
         "shape": list(mel.shape), "dtype": "float16",
         "counts": {f"{c}/label{y}": n for (c, y), n in sorted(counts.items())},
         "built_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
