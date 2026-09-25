@@ -96,21 +96,73 @@ def scan() -> list[dict]:
     return clips
 
 
-def assign(groups: list[str], val_frac: float, test_frac: float, rng: random.Random) -> dict[str, str]:
-    """Partition group ids into train/val/test."""
-    shuffled = sorted(groups)
-    rng.shuffle(shuffled)
-    n = len(shuffled)
-    n_test = max(1, int(round(n * test_frac))) if n > 2 else 0
-    n_val = max(1, int(round(n * val_frac))) if n > 2 else 0
+class UnionFind:
+    def __init__(self):
+        self.parent: dict[str, str] = {}
+
+    def find(self, x: str) -> str:
+        self.parent.setdefault(x, x)
+        while self.parent[x] != x:
+            self.parent[x] = self.parent[self.parent[x]]
+            x = self.parent[x]
+        return x
+
+    def union(self, a: str, b: str) -> None:
+        ra, rb = self.find(a), self.find(b)
+        if ra != rb:
+            self.parent[ra] = rb
+
+
+def group_key(clip: dict) -> str:
+    """The unit that must not be split: a conversation, or a `wait` speaker."""
+    if clip["conversation"]:
+        return f"conv:{clip['conversation']}"
+    return f"spk:{clip['speaker'] or clip['key']}"
+
+
+def components(clips: list[dict]) -> dict[str, str]:
+    """Map group -> component id, merging any groups that share a speaker.
+
+    Partitioning conversations alone does not give speaker disjointness: a
+    speaker appearing in two conversations leaks whenever those conversations
+    land in different splits. Linking them and assigning whole components
+    removes that by construction, at the cost of coarser granularity.
+    """
+    uf = UnionFind()
+    by_speaker: dict[str, set[str]] = collections.defaultdict(set)
+    for c in clips:
+        g = group_key(c)
+        uf.find(g)
+        if c["speaker"]:
+            by_speaker[c["speaker"]].add(g)
+    for groups in by_speaker.values():
+        it = iter(groups)
+        first = next(it)
+        for other in it:
+            uf.union(first, other)
+    return {g: uf.find(g) for g in list(uf.parent)}
+
+
+def assign_components(sizes: dict[str, int], val_frac: float, test_frac: float,
+                      rng: random.Random) -> dict[str, str]:
+    """Greedy largest-first assignment of components to hit target clip shares.
+
+    Components differ in size by orders of magnitude, so a random assignment
+    misses the target fractions badly. Placing the largest component first, into
+    whichever split is furthest below quota, keeps the split sizes close.
+    """
+    total = sum(sizes.values())
+    targets = {"train": 1.0 - val_frac - test_frac, "val": val_frac, "test": test_frac}
+    quota = {k: v * total for k, v in targets.items()}
+    filled = {k: 0 for k in targets}
+    order = sorted(sizes, key=lambda c: (-sizes[c], c))
+    rng.shuffle(order[int(len(order) * 0.2):])  # tie-break the long tail randomly
     out = {}
-    for i, g in enumerate(shuffled):
-        if i < n_test:
-            out[g] = "test"
-        elif i < n_test + n_val:
-            out[g] = "val"
-        else:
-            out[g] = "train"
+    for comp in order:
+        # deficit relative to quota, so small quotas are not starved
+        pick = max(filled, key=lambda k: (quota[k] - filled[k]) / max(quota[k], 1))
+        out[comp] = pick
+        filled[pick] += sizes[comp]
     return out
 
 
@@ -134,29 +186,20 @@ def main() -> int:
 
     rng = random.Random(args.seed)
 
-    # Conversations are shared across complete/incomplete/backchannel, so they are
-    # partitioned ONCE, globally - not per class.
-    conversations = {c["conversation"] for c in clips if c["conversation"]}
-    conv_split = assign(sorted(conversations), args.val_frac, args.test_frac, rng)
-
-    # `wait` has no conversation id; partition those by speaker.
-    wait_speakers = {c["speaker"] for c in clips if not c["conversation"] and c["speaker"]}
-    spk_split = assign(sorted(wait_speakers), args.val_frac, args.test_frac, rng)
-
-    unassigned = 0
+    comp_of = components(clips)
+    comp_sizes: collections.Counter = collections.Counter()
     for c in clips:
-        if c["conversation"]:
-            c["split"] = conv_split[c["conversation"]]
-        elif c["speaker"] in spk_split:
-            c["split"] = spk_split[c["speaker"]]
-        else:
-            c["split"] = "train"
-            unassigned += 1
+        comp_sizes[comp_of[group_key(c)]] += 1
+    comp_split = assign_components(dict(comp_sizes), args.val_frac, args.test_frac, rng)
+    for c in clips:
+        c["split"] = comp_split[comp_of[group_key(c)]]
 
-    print(f"partitioned {len(conversations):,} conversations and {len(wait_speakers):,} "
-          f"wait-speakers (seed {args.seed})")
-    if unassigned:
-        print(f"  {unassigned:,} clips had neither id and went to train")
+    n_groups = len({group_key(c) for c in clips})
+    biggest = comp_sizes.most_common(1)[0]
+    print(f"{n_groups:,} groups (conversations + wait speakers) merged into "
+          f"{len(comp_sizes):,} speaker-linked components (seed {args.seed})")
+    print(f"  largest component: {biggest[1]:,} clips "
+          f"({biggest[1] / len(clips) * 100:.1f}% of the corpus)")
 
     # ---- report ------------------------------------------------------------
     counts: dict = collections.defaultdict(collections.Counter)
@@ -194,11 +237,13 @@ def main() -> int:
     # ---- write manifest ----------------------------------------------------
     manifest = {
         "source": "ASLP-lab/Easy-Turn-Trainset (real subset), data/shards",
+        "components": len(comp_sizes),
         "built_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "seed": args.seed,
         "val_frac": args.val_frac,
         "test_frac": args.test_frac,
-        "unit": "conversation (speaker for `wait`, which has no conversation id)",
+        "unit": "connected component of the speaker-conversation graph "
+                "(conversations, or speakers for `wait`, linked by shared speakers)",
         "counts": {cls: dict(c) for cls, c in counts.items()},
         "speaker_leakage": {
             f"{a}&{b}": len(by_split[a] & by_split[b])
