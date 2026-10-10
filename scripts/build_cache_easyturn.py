@@ -10,11 +10,19 @@ the clip's own noise floor, not digital silence: both classes get the same
 treatment, so it cannot become a label cue, and it does not look like padding.
 
 Binary labels:  complete -> 1,  incomplete -> 0,  backchannel -> 0.
-`wait` is not used for training; it is barge-in evaluation material.
+`wait` ("stop talking") is not used for training and is not in the default
+--classes; it is barge-in evaluation material (label 1 = the bot should stop).
+
+The `wait` training shards are synthetic (TTS): median RMS ~0.1 and a noise
+floor ~1e-4, against ~0.02-0.03 and ~1e-3 for the real conversational clips.
+--match-channel rescales each clip to the loudness of a randomly drawn real
+clip and adds white noise at that clip's noise floor, so a comparison with
+real backchannels is not won on recording conditions alone.
 
 Usage:
     python scripts/build_cache_easyturn.py --name et-train --split train --per-class 10000
     python scripts/build_cache_easyturn.py --name et-test --split test
+    python scripts/build_cache_easyturn.py --name et-wait-test-m --classes wait --use-split test --match-channel
 """
 
 from __future__ import annotations
@@ -45,8 +53,10 @@ SHARDS = REPO_ROOT / "data" / "shards"
 TESTSET = REPO_ROOT / "data" / "raw" / "easy-turn-test" / "testset"
 CACHE = REPO_ROOT / "data" / "cache"
 
-LABELS = {"complete": 1, "incomplete": 0, "backchannel": 0}
-TRAIN_DIRS = {"complete": "complete_real", "incomplete": "incomplete_real", "backchannel": "backchannel_real"}
+LABELS = {"complete": 1, "incomplete": 0, "backchannel": 0, "wait": 1}
+TRAIN_CLASSES = ["complete", "incomplete", "backchannel"]  # wait: evaluation only
+TRAIN_DIRS = {"complete": "complete_real", "incomplete": "incomplete_real",
+              "backchannel": "backchannel_real", "wait": "wait"}
 
 
 def noise_floor(audio: np.ndarray) -> float:
@@ -64,6 +74,29 @@ def append_tail(audio: np.ndarray, seconds: float, rng: np.random.Generator) -> 
         return audio
     tail = rng.normal(0.0, noise_floor(audio), n).astype(np.float32)
     return np.concatenate([audio, tail])
+
+
+def rms(audio: np.ndarray) -> float:
+    return float(np.sqrt((audio.astype(np.float64) ** 2).mean()))
+
+
+def real_channel_stats(split: str | None, assignment: dict | None, n: int, seed: int) -> np.ndarray:
+    """(rms, noise floor) of n real complete/backchannel clips from the given split."""
+    keys = list_train("complete") + list_train("backchannel")
+    if assignment is not None:
+        keys = [(k, t) for k, t in keys if assignment.get(k) == split]
+    keys = random.Random(seed).sample(keys, min(n, len(keys)))
+    stats = []
+    for _, _, wav, _ in read_train(keys):
+        a = decode(wav)
+        stats.append((rms(a), noise_floor(a)))
+    return np.array(stats)
+
+
+def match_channel(audio: np.ndarray, target: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Rescale to target RMS, then add white noise at the target noise floor."""
+    out = audio * (target[0] / max(rms(audio), 1e-8))
+    return (out + rng.normal(0.0, target[1], audio.shape[0])).astype(np.float32)
 
 
 # --------------------------------------------------------------------------- readers
@@ -98,7 +131,11 @@ def read_train(wanted: list[tuple[str, Path]]):
 
 
 def iter_test(cls: str):
-    """Yield (utterance_id, speaker, wav_bytes) from the test-set JSONL lists."""
+    """Yield (utterance_id, speaker, wav_bytes, source) from the test-set JSONL lists.
+
+    source is the row's dataset tag (e.g. wait_test_real, bc_test_synthetic),
+    which is what separates real recordings from synthetic ones.
+    """
     lists = list((TESTSET / cls).glob("*.list"))
     for lst in lists:
         for line in lst.read_text(encoding="utf-8").splitlines():
@@ -106,7 +143,7 @@ def iter_test(cls: str):
                 continue
             row = json.loads(line)
             wav = (TESTSET / row["wav"].lstrip("./")).resolve()
-            yield row["key"], row.get("speaker", ""), wav.read_bytes(), lst.name
+            yield row["key"], row.get("speaker", ""), wav.read_bytes(), row.get("extra", {}).get("dataset", lst.name)
 
 
 def main() -> int:
@@ -121,7 +158,10 @@ def main() -> int:
                              "Required for any honest evaluation of a model trained on "
                              "Easy-Turn: without it, splits share conversations and speakers.")
     parser.add_argument("--split-manifest", default=str(REPO_ROOT / "data" / "easyturn_splits.json"))
-    parser.add_argument("--classes", nargs="+", default=list(LABELS))
+    parser.add_argument("--classes", nargs="+", default=TRAIN_CLASSES, choices=list(LABELS))
+    parser.add_argument("--match-channel", action="store_true",
+                        help="rescale loudness and add noise to match real clips of the same split")
+    parser.add_argument("--match-n", type=int, default=2000, help="real clips sampled for --match-channel")
     parser.add_argument("--per-class", type=int, default=0, help="clips per class; 0 = all")
     parser.add_argument("--tail", type=float, default=DECISION_DELAY_S, help="seconds of noise-floor tail to append")
     parser.add_argument("--seed", type=int, default=0)
@@ -170,6 +210,12 @@ def main() -> int:
     rng.shuffle(selected)
     print(f"  total {len(selected):,} windows  ({time.time() - t0:.0f}s)\n")
 
+    targets = None
+    if args.match_channel:
+        targets = real_channel_stats(args.use_split, assignment, args.match_n, args.seed)
+        print(f"channel match: {len(targets):,} real clips, median RMS {np.median(targets[:, 0]):.4f}, "
+              f"median floor {np.median(targets[:, 1]):.5f}\n")
+
     # phase 2
     print(f"phase 2: tail {args.tail:.2f}s + log-mel -> {root / 'mel.npy'}  ({len(selected) * 128000 / 2**30:.1f} GB)")
     mel = create_mel(root, len(selected))
@@ -180,6 +226,8 @@ def main() -> int:
         for uid, spk, wav, src, cls in chunk:
             audio = decode(wav)  # mono float32 at SAMPLE_RATE; synthetic test clips are 24 kHz
             speech_end = audio.shape[0] / SAMPLE_RATE
+            if targets is not None:
+                audio = match_channel(audio, targets[nrng.integers(len(targets))], nrng)
             audio = append_tail(audio, args.tail, nrng)
             windows.append(fit_window(audio, align="right"))
             rows.append(dict(language="zh", label=LABELS[cls], kind=cls, utterance=uid,
@@ -199,6 +247,7 @@ def main() -> int:
         "name": args.name, "source": "ASLP-lab/Easy-Turn", "split": args.split, "classes": args.classes,
         "per_class": args.per_class, "tail_s": args.tail, "seed": args.seed, "rows": len(rows),
         "use_split": args.use_split, "split_manifest": args.split_manifest if args.use_split else None,
+        "match_channel": args.match_channel,
         "shape": list(mel.shape), "dtype": "float16",
         "counts": {f"{c}/label{y}": n for (c, y), n in sorted(counts.items())},
         "built_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
