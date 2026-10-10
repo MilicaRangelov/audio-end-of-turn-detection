@@ -3,9 +3,11 @@
 
 The ONNX model has the same interface as the published smart-turn-v3:
 input `input_features` float32 [batch, 80, 800] log-mel (eot.features.log_mel),
-output `probability` float32 [batch], with the sigmoid baked into the graph.
-`--temperature` divides the logit before the sigmoid, so a calibrated model
-is just a re-export with the fitted value.
+first output `probability` float32 [batch], with the sigmoid baked into the
+graph. A second output `logit` carries the raw score: calibration
+(scripts/calibrate.py) is fitted on it and applied by the runtime from
+<run>/calibration.json, so calibrating never requires a re-export. Recovering
+the logit from a float32 probability would saturate at |logit| ~ 17.
 
 Two files are written next to the checkpoint, in <run>/onnx/:
     eot-fp32.onnx   exact copy of the PyTorch model
@@ -44,15 +46,15 @@ WHISPER = REPO_ROOT / "data" / "raw" / "whisper-tiny"
 
 
 class Exported(nn.Module):
-    """EotModel with the sigmoid (and optional temperature) inside the graph."""
+    """EotModel returning (probability, logit), the sigmoid inside the graph."""
 
-    def __init__(self, net: EotModel, temperature: float):
+    def __init__(self, net: EotModel):
         super().__init__()
         self.net = net
-        self.temperature = temperature
 
-    def forward(self, input_features: torch.Tensor) -> torch.Tensor:
-        return torch.sigmoid(self.net(input_features) / self.temperature)
+    def forward(self, input_features: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        logit = self.net(input_features)
+        return torch.sigmoid(logit), logit
 
 
 def load(checkpoint: str) -> EotModel:
@@ -70,7 +72,7 @@ def export(model: nn.Module, path: Path, opset: int) -> None:
         (example,),
         str(path),
         input_names=["input_features"],
-        output_names=["probability"],
+        output_names=["probability", "logit"],
         dynamic_shapes={"input_features": {0: batch}},
         opset_version=opset,
         dynamo=True,
@@ -110,7 +112,6 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--checkpoint", required=True)
     parser.add_argument("--out", default=None, help="output directory (default <run>/onnx)")
-    parser.add_argument("--temperature", type=float, default=1.0)
     parser.add_argument("--opset", type=int, default=18)
     parser.add_argument("--check-cache", default=str(REPO_ROOT / "data" / "cache" / "val"))
     parser.add_argument("--check-n", type=int, default=512, help="windows used for the parity check")
@@ -121,7 +122,7 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     fp32, int8 = out / "eot-fp32.onnx", out / "eot-int8.onnx"
 
-    model = Exported(load(args.checkpoint), args.temperature).eval()
+    model = Exported(load(args.checkpoint)).eval()
 
     t0 = time.time()
     export(model, fp32, args.opset)
@@ -135,7 +136,7 @@ def main() -> int:
     rows = np.linspace(0, len(cache) - 1, min(args.check_n, len(cache))).astype(np.int64)
     mel = np.asarray(cache.mel[rows], dtype=np.float32)
     with torch.no_grad():
-        ref = np.concatenate([model(torch.from_numpy(mel[i : i + args.batch])).numpy()
+        ref = np.concatenate([model(torch.from_numpy(mel[i : i + args.batch]))[0].numpy()
                               for i in range(0, len(mel), args.batch)])
 
     print(f"\nparity on {len(rows)} windows of {Path(args.check_cache).name} "
@@ -154,11 +155,11 @@ def main() -> int:
 
     meta = {
         "checkpoint": str(args.checkpoint),
-        "temperature": args.temperature,
         "opset": args.opset,
         "input": {"name": "input_features", "shape": ["batch", N_MELS, WINDOW_FRAMES],
                   "dtype": "float32", "features": "eot.features.log_mel"},
-        "output": {"name": "probability", "shape": ["batch"], "sigmoid": "in graph"},
+        "outputs": [{"name": "probability", "shape": ["batch"], "sigmoid": "in graph"},
+                    {"name": "logit", "shape": ["batch"]}],
         "files": {"fp32": fp32.name, "int8": int8.name},
         "size_mb": {"fp32": fp32.stat().st_size / 1e6, "int8": int8.stat().st_size / 1e6},
         "parity": {"cache": args.check_cache, "windows": int(len(rows)), **parity},
