@@ -8,3 +8,6 @@ soundfile>=0.14
 onnxruntime>=1.29
 transformers>=5.17
 safetensors
+onnx>=1.23        # ONNX export and int8 quantisation
+onnxscript>=0.7   # required by the torch.onnx exporter
+psutil>=7.2       # CPU / RAM measurement in the latency benchmark
