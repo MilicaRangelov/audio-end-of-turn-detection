@@ -43,6 +43,8 @@ WHISPER = REPO_ROOT / "data" / "raw" / "whisper-tiny"
 
 FALLBACK_S = 1.5        # silence after which a held turn ends anyway
 BARGE_IN_MIN_S = 0.85   # 95th pct of backchannel duration on et-val2
+MIN_TURN_S = 0.2        # a lone sound shorter than this (breath, click) is not a turn;
+                        # live sessions 2026-10-16 ended "turns" of 0.10 and 0.22 s
 VAD_FRAME = 512         # Silero VAD frame at 16 kHz (32 ms)
 
 
@@ -141,7 +143,7 @@ class SileroVad:
 
 @dataclass
 class Event:
-    type: str                    # speech_start | speech_end | hold | end_of_turn | resume | barge_in | backchannel
+    type: str                    # speech_start | speech_end | hold | end_of_turn | resume | barge_in | backchannel | noise
     t: float                     # stream seconds
     p: float | None = None       # calibrated P(end of turn), when the model was called
     compute_ms: float | None = None
@@ -182,12 +184,13 @@ class TurnDetector:
 
     def __init__(self, scorer: EotScorer, vad: SileroVad | None = None, delay_s: float = DECISION_DELAY_S,
                  fallback_s: float = FALLBACK_S, barge_in_min_s: float = BARGE_IN_MIN_S,
-                 min_speech_frames: int = 2, buffer_s: float = 10.0):
+                 min_turn_s: float = MIN_TURN_S, min_speech_frames: int = 2, buffer_s: float = 10.0):
         self.scorer = scorer
         self.vad = vad or SileroVad()
         self.delay = int(round(delay_s * SAMPLE_RATE))
         self.fallback = int(round(fallback_s * SAMPLE_RATE))
         self.barge_min = int(round(barge_in_min_s * SAMPLE_RATE))
+        self.min_turn = int(round(min_turn_s * SAMPLE_RATE))
         self.min_speech_frames = min_speech_frames
         self.buffer_len = int(buffer_s * SAMPLE_RATE)
         self.bot_speaking = False
@@ -270,6 +273,12 @@ class TurnDetector:
         due = s.speech_end + self.delay
         if not s.decided and now >= due:
             s.decided = True
+            seg = s.speech_end - s.seg_start
+            if s.turn_start == s.seg_start and seg < self.min_turn:
+                # A lone short sound opened this "turn": ignore it, no model call.
+                ev.append(self._event("noise", due, speech_s=self._t(seg)))
+                s.turn_open, s.speech_end = False, None
+                return ev
             p, ms = self.scorer(self._window(due))
             end = p >= self.scorer.threshold
             if self.bot_speaking and not s.barged:
