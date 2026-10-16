@@ -11,3 +11,5 @@ safetensors
 onnx>=1.23        # ONNX export and int8 quantisation
 onnxscript>=0.7   # required by the torch.onnx exporter
 psutil>=7.2       # CPU / RAM measurement in the latency benchmark
+silero-vad>=6.2   # streaming voice activity detection in the runtime
+sounddevice>=0.5  # microphone input for the live demo
