@@ -269,8 +269,14 @@ def main() -> int:
                     print(e.line(), flush=True)
                     if e.type in DECISIONS:
                         last_decision = d
-                    if e.type == "end_of_turn" or (e.type == "barge_in" and e.reason == "eot"):
+                    # Only a normally ended turn gets an answer. After a barge-in the
+                    # bot goes quiet and listens: answering an interruption ("wait")
+                    # at once with a canned phrase made it talk straight over the
+                    # user again (live sessions 2026-10-16: chains of barge-ins).
+                    if e.type == "end_of_turn":
                         reply_at = now + args.think
+                    if e.type == "barge_in":
+                        reply_at = None
                     if e.type == "barge_in":
                         bot.stop(pushed)
                         log({"type": "bot_stop", "t": pushed / SAMPLE_RATE, "reason": "barge_in", "text": bot.text})
@@ -287,6 +293,7 @@ def main() -> int:
             f.write(json.dumps(d) + "\n")
     summary = {"seconds": pushed / SAMPLE_RATE, "model": args.model, "threshold": scorer.threshold,
                "silence_s": args.silence, "comfort_noise": args.comfort_noise, "think_s": args.think,
+               "stages": args.stages, "staged_fallback_s": args.staged_fallback,
                "by_endpoint": summarize(events)}
     (session / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
