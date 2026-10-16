@@ -21,6 +21,16 @@ and would be talked over (eval_bargein.py: only 35% stopped). Hybrid rule:
                   when a shorter segment ends and P(end) >= threshold
     backchannel   a shorter segment ending with P(end) < threshold - ignore
 
+endpoint="silence" is the classic voice-bot rule for comparison: the turn ends
+once the user has been silent for silence_s, no model involved; barge-in stops
+the bot after CLASSIC_BARGE_IN_S of user speech. Both rules can be switched on
+the same detector at any time (attribute `endpoint`).
+
+comfort_noise adds white noise of that RMS to the window the model sees (not
+to the VAD). Microphones with noise suppression gate pauses to near-digital
+silence (live sessions: floor ~1e-5 vs ~1e-3 in training), which the model
+otherwise only ever saw as front padding.
+
 All times in events are stream seconds from the first pushed sample.
 """
 
@@ -46,6 +56,8 @@ BARGE_IN_MIN_S = 0.85   # 95th pct of backchannel duration on et-val2
 MIN_TURN_S = 0.2        # a lone sound shorter than this (breath, click) is not a turn;
                         # live sessions 2026-10-16 ended "turns" of 0.10 and 0.22 s
 VAD_FRAME = 512         # Silero VAD frame at 16 kHz (32 ms)
+SILENCE_S = 0.7         # classic rule: silence that ends a turn
+CLASSIC_BARGE_IN_S = 0.3  # classic rule: user speech that stops the bot
 
 
 # --------------------------------------------------------------------------- scorer
@@ -182,13 +194,22 @@ class _State:
 class TurnDetector:
     """Push audio, get events. Not thread-safe: call from one thread."""
 
-    def __init__(self, scorer: EotScorer, vad: SileroVad | None = None, delay_s: float = DECISION_DELAY_S,
+    def __init__(self, scorer: EotScorer | None, vad: SileroVad | None = None, delay_s: float = DECISION_DELAY_S,
                  fallback_s: float = FALLBACK_S, barge_in_min_s: float = BARGE_IN_MIN_S,
-                 min_turn_s: float = MIN_TURN_S, min_speech_frames: int = 2, buffer_s: float = 10.0):
+                 min_turn_s: float = MIN_TURN_S, min_speech_frames: int = 2, buffer_s: float = 10.0,
+                 endpoint: str = "model", silence_s: float = SILENCE_S,
+                 classic_barge_in_s: float = CLASSIC_BARGE_IN_S, comfort_noise: float = 0.0):
         self.scorer = scorer
         self.vad = vad or SileroVad()
+        self.endpoint = endpoint  # "model" or "silence"; may be changed between pushes
+        if endpoint == "model" and scorer is None:
+            raise ValueError("endpoint='model' needs a scorer")
         self.delay = int(round(delay_s * SAMPLE_RATE))
         self.fallback = int(round(fallback_s * SAMPLE_RATE))
+        self.silence = int(round(silence_s * SAMPLE_RATE))
+        self.classic_barge = int(round(classic_barge_in_s * SAMPLE_RATE))
+        self.comfort_noise = comfort_noise
+        self.rng = np.random.default_rng(0)
         self.barge_min = int(round(barge_in_min_s * SAMPLE_RATE))
         self.min_turn = int(round(min_turn_s * SAMPLE_RATE))
         self.min_speech_frames = min_speech_frames
@@ -255,7 +276,8 @@ class TurnDetector:
                     s.turn_open, s.turn_start = True, seg_start
                 s.seg_start = seg_start
                 s.speech_end, s.decided, s.held, s.barged = None, False, False, False
-            if s.in_speech and self.bot_speaking and not s.barged and end - s.seg_start >= self.barge_min:
+            barge_min = self.barge_min if self.endpoint == "model" else self.classic_barge
+            if s.in_speech and self.bot_speaking and not s.barged and end - s.seg_start >= barge_min:
                 s.barged = True
                 ev.append(self._event("barge_in", end, reason="duration", speech_s=self._t(end - s.seg_start)))
         else:
@@ -270,7 +292,7 @@ class TurnDetector:
         s, ev = self.s, []
         if s.in_speech or s.speech_end is None:
             return ev
-        due = s.speech_end + self.delay
+        due = s.speech_end + (self.delay if self.endpoint == "model" else self.silence)
         if not s.decided and now >= due:
             s.decided = True
             seg = s.speech_end - s.seg_start
@@ -279,7 +301,12 @@ class TurnDetector:
                 ev.append(self._event("noise", due, speech_s=self._t(seg)))
                 s.turn_open, s.speech_end = False, None
                 return ev
-            p, ms = self.scorer(self._window(due))
+            if self.endpoint == "silence":
+                return self._decide_silence(due, seg)
+            window = self._window(due)
+            if self.comfort_noise:
+                window = window + self.rng.normal(0.0, self.comfort_noise, window.size).astype(np.float32)
+            p, ms = self.scorer(window)
             end = p >= self.scorer.threshold
             if self.bot_speaking and not s.barged:
                 seg = self._t(s.speech_end - s.seg_start)
@@ -302,11 +329,25 @@ class TurnDetector:
             else:
                 ev.append(self._event("hold", due, p=p, compute_ms=ms, speech_s=turn))
                 s.held = True
-        elif s.held and now >= s.speech_end + self.fallback:
+        elif s.held and self.endpoint == "model" and now >= s.speech_end + self.fallback:
             ev.append(self._event("end_of_turn", s.speech_end + self.fallback, reason="fallback",
                                   speech_s=self._t(s.speech_end - s.turn_start)))
             s.turn_open, s.speech_end, s.held = False, None, False
         return ev
+
+    def _decide_silence(self, due: int, seg: int) -> list[Event]:
+        """Classic rule: silence_s of silence ended the turn (or the short segment)."""
+        s = self.s
+        s.held = False
+        if self.bot_speaking and not s.barged:
+            # Too short to have stopped the bot: it keeps talking.
+            if s.turn_start == s.seg_start:
+                s.turn_open = False
+            s.speech_end = None
+            return [self._event("backchannel", due, reason="silence", speech_s=self._t(seg))]
+        turn = self._t(s.speech_end - s.turn_start)
+        s.turn_open, s.speech_end = False, None
+        return [self._event("end_of_turn", due, reason="silence", speech_s=turn)]
 
     def flush(self) -> list[Event]:
         """End of stream: run any decision still pending as if silence followed."""

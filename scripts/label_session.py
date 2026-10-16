@@ -109,6 +109,10 @@ def label(session: Path, args) -> bool:
         print(f"{session.name}: all decisions labelled")
         return True
     audio = decode((session / "session.wav").read_bytes())
+    if (session / "bot.wav").exists():  # turn_bot sessions: hear the bot too
+        bot = decode((session / "bot.wav").read_bytes())[: audio.size]
+        audio = audio.copy()
+        audio[: bot.size] += 0.6 * bot
     print(f"\n=== {session.name}  ({len(todo)} decisions to label, language: {labels['language'] or '?'})")
     print("r = right  w = wrong  u = unsure  a = again  s = skip  q = quit\n")
 
@@ -196,7 +200,9 @@ def main() -> int:
     parser.add_argument("--threshold", type=float, default=None, help="extra row in the threshold table")
     args = parser.parse_args()
 
-    sessions = [Path(s) for s in args.sessions] or sorted(p for p in LIVE.iterdir() if (p / "events.jsonl").exists())
+    sessions = [Path(s) for s in args.sessions] or sorted(
+        p for root in (LIVE, LIVE.parent / "bot") if root.exists()
+        for p in root.iterdir() if (p / "events.jsonl").exists())
     if not args.report:
         for s in sessions:
             if not label(s, args):
