@@ -103,6 +103,9 @@ def main() -> int:
     parser.add_argument("--threads", type=int, default=2)
     parser.add_argument("--threshold", type=float, default=None, help="default: from calibration.json")
     parser.add_argument("--out", default=str(REPO_ROOT / "runs" / "live"))
+    parser.add_argument("--verbose", action="store_true",
+                        help="also print speech_end / resume (every VAD gap, even 60 ms ones); "
+                             "they are always written to events.jsonl")
     args = parser.parse_args()
 
     import sounddevice as sd
@@ -170,7 +173,8 @@ def main() -> int:
                     d["lag_ms"] = round((pushed / SAMPLE_RATE - e.t) * 1000 + (e.compute_ms or 0))
                     events.append(d)
                     lag = f"  lag {d['lag_ms']} ms" if e.compute_ms is not None else ""
-                    print(e.line() + lag, flush=True)
+                    if args.verbose or e.type not in ("speech_end", "resume"):
+                        print(e.line() + lag, flush=True)
                     if e.type in DECISIONS:
                         last_decision = d
                         if e.type == "barge_in":
