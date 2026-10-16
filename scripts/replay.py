@@ -51,7 +51,10 @@ def main() -> int:
     parser.add_argument("--device", default="cpu", help="cpu or cuda (PyTorch models)")
     parser.add_argument("--threads", type=int, default=None)
     parser.add_argument("--threshold", type=float, default=None, help="default: from calibration.json")
-    parser.add_argument("--endpoint", choices=["model", "silence"], default="model")
+    parser.add_argument("--endpoint", choices=["model", "staged", "silence"], default="model")
+    parser.add_argument("--stages", nargs="+", default=["0.2:0.6", "0.5:0.3"],
+                        help="staged rule checks, seconds:threshold")
+    parser.add_argument("--staged-fallback", type=float, default=1.0)
     parser.add_argument("--silence", type=float, default=0.7, help="seconds of silence for the classic rule")
     parser.add_argument("--comfort-noise", type=float, default=0.0, help="noise RMS added to the model window")
     parser.add_argument("--bot", nargs="*", default=[], help="bot-speaking intervals, seconds: 0-3.5 6-9")
@@ -62,13 +65,17 @@ def main() -> int:
 
     audio = decode(Path(args.audio).read_bytes())
     scorer = EotScorer(args.model, device=args.device, threads=args.threads, threshold=args.threshold)
-    detector = TurnDetector(scorer, endpoint=args.endpoint, silence_s=args.silence, comfort_noise=args.comfort_noise)
+    stages = [tuple(map(float, s.split(":"))) for s in args.stages]
+    detector = TurnDetector(scorer, endpoint=args.endpoint, silence_s=args.silence, comfort_noise=args.comfort_noise,
+                            stages=stages, staged_fallback_s=args.staged_fallback)
     bot = parse_intervals(args.bot)
     stopped = [False] * len(bot)
 
     print(f"audio : {args.audio}  ({audio.size / SAMPLE_RATE:.1f} s)")
     print(f"model : {args.model}  threshold {scorer.threshold:.3f}  calibration {scorer.calibration}")
-    print(f"rule  : {args.endpoint}" + (f" ({args.silence:g} s)" if args.endpoint == "silence" else ""))
+    detail = {"silence": f" ({args.silence:g} s)",
+              "staged": f" ({' '.join(args.stages)}, fallback {args.staged_fallback:g} s)"}.get(args.endpoint, "")
+    print(f"rule  : {args.endpoint}{detail}")
     if bot:
         print(f"bot   : speaking {', '.join(f'{a:g}-{b:g}s' for a, b in bot)}")
     print()

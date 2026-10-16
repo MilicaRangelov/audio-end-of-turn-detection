@@ -21,6 +21,14 @@ and would be talked over (eval_bargein.py: only 35% stopped). Hybrid rule:
                   when a shorter segment ends and P(end) >= threshold
     backchannel   a shorter segment ending with P(end) < threshold - ignore
 
+endpoint="staged" checks more than once: at 0.2 s it ends the turn only if the
+model is sure (P >= 0.6); otherwise it looks again at 0.5 s (P >= 0.3), and the
+fallback comes at 1.0 s. Accuracy rises with the silence the model has heard
+(delay sensitivity test), so unsure pauses get more time instead of a cut-in;
+live sessions showed the single 0.2 s check (P >= 0.149, chosen for 5% FN)
+ends nearly every pause. Barge-in still uses the first check and the deployed
+threshold.
+
 endpoint="silence" is the classic voice-bot rule for comparison: the turn ends
 once the user has been silent for silence_s, no model involved; barge-in stops
 the bot after CLASSIC_BARGE_IN_S of user speech. Both rules can be switched on
@@ -56,6 +64,8 @@ BARGE_IN_MIN_S = 0.85   # 95th pct of backchannel duration on et-val2
 MIN_TURN_S = 0.2        # a lone sound shorter than this (breath, click) is not a turn;
                         # live sessions 2026-10-16 ended "turns" of 0.10 and 0.22 s
 VAD_FRAME = 512         # Silero VAD frame at 16 kHz (32 ms)
+STAGES = ((0.2, 0.6), (0.5, 0.3))  # staged rule: (seconds after speech end, threshold)
+STAGED_FALLBACK_S = 1.0
 SILENCE_S = 0.7         # classic rule: silence that ends a turn
 CLASSIC_BARGE_IN_S = 0.3  # classic rule: user speech that stops the bot
 
@@ -185,7 +195,7 @@ class _State:
     turn_start: int = 0              # sample index
     seg_start: int = 0               # start of the current speech segment
     speech_end: int | None = None    # last speech end awaiting a decision
-    decided: bool = False            # model already called for speech_end
+    stage: int = 0                   # checks already done for speech_end (0 = none yet)
     held: bool = False               # decision was hold, waiting for resume / fallback
     barged: bool = False             # barge-in already fired for the current segment
     speech_frames: int = 0           # consecutive speech frames (for the start debounce)
@@ -198,12 +208,17 @@ class TurnDetector:
                  fallback_s: float = FALLBACK_S, barge_in_min_s: float = BARGE_IN_MIN_S,
                  min_turn_s: float = MIN_TURN_S, min_speech_frames: int = 2, buffer_s: float = 10.0,
                  endpoint: str = "model", silence_s: float = SILENCE_S,
-                 classic_barge_in_s: float = CLASSIC_BARGE_IN_S, comfort_noise: float = 0.0):
+                 classic_barge_in_s: float = CLASSIC_BARGE_IN_S, comfort_noise: float = 0.0,
+                 stages=STAGES, staged_fallback_s: float = STAGED_FALLBACK_S):
         self.scorer = scorer
         self.vad = vad or SileroVad()
-        self.endpoint = endpoint  # "model" or "silence"; may be changed between pushes
-        if endpoint == "model" and scorer is None:
-            raise ValueError("endpoint='model' needs a scorer")
+        self.endpoint = endpoint  # "model", "staged" or "silence"; may be changed between pushes
+        if endpoint != "silence" and scorer is None:
+            raise ValueError(f"endpoint='{endpoint}' needs a scorer")
+        self.stages = [(int(round(d * SAMPLE_RATE)), float(t)) for d, t in stages]
+        self.staged_fallback = int(round(staged_fallback_s * SAMPLE_RATE))
+        if self.staged_fallback <= self.stages[-1][0]:
+            raise ValueError("staged fallback must come after the last check")
         self.delay = int(round(delay_s * SAMPLE_RATE))
         self.fallback = int(round(fallback_s * SAMPLE_RATE))
         self.silence = int(round(silence_s * SAMPLE_RATE))
@@ -268,15 +283,15 @@ class TurnDetector:
             if not s.in_speech and s.speech_frames >= self.min_speech_frames:
                 s.in_speech = True
                 seg_start = start - (self.min_speech_frames - 1) * VAD_FRAME
-                if s.held or (s.speech_end is not None and not s.decided):
+                if s.speech_end is not None:
                     ev.append(self._event("resume", seg_start))
                 else:
                     ev.append(self._event("speech_start", seg_start))
                 if not s.turn_open:
                     s.turn_open, s.turn_start = True, seg_start
                 s.seg_start = seg_start
-                s.speech_end, s.decided, s.held, s.barged = None, False, False, False
-            barge_min = self.barge_min if self.endpoint == "model" else self.classic_barge
+                s.speech_end, s.stage, s.held, s.barged = None, 0, False, False
+            barge_min = self.classic_barge if self.endpoint == "silence" else self.barge_min
             if s.in_speech and self.bot_speaking and not s.barged and end - s.seg_start >= barge_min:
                 s.barged = True
                 ev.append(self._event("barge_in", end, reason="duration", speech_s=self._t(end - s.seg_start)))
@@ -284,30 +299,44 @@ class TurnDetector:
             s.speech_frames = 0
             if s.in_speech:
                 s.in_speech = False
-                s.speech_end, s.decided = start, False
+                s.speech_end, s.stage = start, 0
                 ev.append(self._event("speech_end", start, speech_s=self._t(start - s.seg_start)))
         return ev
+
+    def _checks(self) -> tuple[list[tuple[int, float]], int]:
+        """(delay samples, threshold) per check, and the fallback, for the current rule."""
+        if self.endpoint == "silence":
+            return [(self.silence, 0.0)], 0
+        if self.endpoint == "staged":
+            return self.stages, self.staged_fallback
+        return [(self.delay, self.scorer.threshold)], self.fallback
 
     def _timers(self, now: int) -> list[Event]:
         s, ev = self.s, []
         if s.in_speech or s.speech_end is None:
             return ev
-        due = s.speech_end + (self.delay if self.endpoint == "model" else self.silence)
-        if not s.decided and now >= due:
-            s.decided = True
+        checks, fallback = self._checks()
+        k = s.stage
+        if k < len(checks) and now >= s.speech_end + checks[k][0]:
+            due = s.speech_end + checks[k][0]
+            s.stage += 1
             seg = s.speech_end - s.seg_start
-            if s.turn_start == s.seg_start and seg < self.min_turn:
+            if k == 0 and s.turn_start == s.seg_start and seg < self.min_turn:
                 # A lone short sound opened this "turn": ignore it, no model call.
                 ev.append(self._event("noise", due, speech_s=self._t(seg)))
                 s.turn_open, s.speech_end = False, None
                 return ev
             if self.endpoint == "silence":
                 return self._decide_silence(due, seg)
+            if k > 0 and self.bot_speaking and not s.barged:
+                return ev  # barge-in is decided at the first check only
             window = self._window(due)
             if self.comfort_noise:
                 window = window + self.rng.normal(0.0, self.comfort_noise, window.size).astype(np.float32)
             p, ms = self.scorer(window)
-            end = p >= self.scorer.threshold
+            # Barge-in keeps the deployed threshold it was evaluated with.
+            threshold = self.scorer.threshold if self.bot_speaking and not s.barged else checks[k][1]
+            end = p >= threshold
             if self.bot_speaking and not s.barged:
                 seg = self._t(s.speech_end - s.seg_start)
                 if end:
@@ -323,14 +352,17 @@ class TurnDetector:
                 s.speech_end = None
                 return ev
             turn = self._t(s.speech_end - s.turn_start)
+            # "eot" for the first check, "eot@0.5s" for later ones
+            reason = "eot" if k == 0 else f"eot@{checks[k][0] / SAMPLE_RATE:g}s"
             if end:
-                ev.append(self._event("end_of_turn", due, p=p, compute_ms=ms, reason="eot", speech_s=turn))
-                s.turn_open, s.speech_end = False, None
+                ev.append(self._event("end_of_turn", due, p=p, compute_ms=ms, reason=reason, speech_s=turn))
+                s.turn_open, s.speech_end, s.held = False, None, False
             else:
-                ev.append(self._event("hold", due, p=p, compute_ms=ms, speech_s=turn))
+                ev.append(self._event("hold", due, p=p, compute_ms=ms,
+                                      reason="" if k == 0 else reason.replace("eot", "check"), speech_s=turn))
                 s.held = True
-        elif s.held and self.endpoint == "model" and now >= s.speech_end + self.fallback:
-            ev.append(self._event("end_of_turn", s.speech_end + self.fallback, reason="fallback",
+        elif s.held and k >= len(checks) and now >= s.speech_end + fallback:
+            ev.append(self._event("end_of_turn", s.speech_end + fallback, reason="fallback",
                                   speech_s=self._t(s.speech_end - s.turn_start)))
             s.turn_open, s.speech_end, s.held = False, None, False
         return ev

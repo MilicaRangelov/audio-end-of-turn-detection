@@ -7,18 +7,22 @@ answers while you were only pausing, it has cut you in; if it waits long after
 you finished, it is slow. While it talks, barge-in is active: talk over it and
 it stops (or, for a short "mhm", keeps going).
 
-Two endpointing rules, switchable live with the m key:
-    model        our model: decide 200 ms after speech stops, hold / fallback
-                 1.5 s; barge-in = model OR >= 0.85 s of speech
+Three endpointing rules, cycled live with the m key:
+    staged       (default) our model checked twice: answer at 0.2 s if it is
+                 sure (P >= 0.6), else look again at 0.5 s (P >= 0.3),
+                 fallback 1.0 s
+    model        our model once at 200 ms (P >= 0.149, the 5%-FN threshold),
+                 hold / fallback 1.5 s - answers fast, cuts in a lot
     silence      the classic voice-bot rule: answer after --silence seconds
                  of silence (default 0.7); barge-in after 0.3 s of speech
+Barge-in for both model rules = model OR >= 0.85 s of speech.
 
 Use a HEADSET. Through speakers the microphone hears the bot and it will
 barge in on itself.
 
 Keys (in this console window):
     w   the last decision was wrong (cut-in, late answer, wrong barge-in)
-    m   switch between model and silence
+    m   next rule: staged -> model -> silence
     q   quit and save
 
 Saved to runs/bot/<timestamp>/: session.wav (microphone only - replay.py and
@@ -158,7 +162,10 @@ def summarize(events: list[dict]) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--endpoint", choices=["model", "silence"], default="model")
+    parser.add_argument("--endpoint", choices=["staged", "model", "silence"], default="staged")
+    parser.add_argument("--stages", nargs="+", default=["0.2:0.6", "0.5:0.3"],
+                        help="staged rule checks, seconds:threshold")
+    parser.add_argument("--staged-fallback", type=float, default=1.0)
     parser.add_argument("--silence", type=float, default=0.7, help="seconds of silence for the classic rule")
     parser.add_argument("--model", default=str(REPO_ROOT / "runs" / "clean-seed1" / "best.pt"))
     parser.add_argument("--torch-device", default="cpu")
@@ -194,7 +201,10 @@ def main() -> int:
     bot = Bot(sd, replies)
 
     scorer = EotScorer(args.model, device=args.torch_device, threads=args.threads, threshold=args.threshold)
-    detector = TurnDetector(scorer, endpoint=args.endpoint, silence_s=args.silence, comfort_noise=args.comfort_noise)
+    stages = [tuple(map(float, s.split(":"))) for s in args.stages]
+    detector = TurnDetector(scorer, endpoint=args.endpoint, silence_s=args.silence, comfort_noise=args.comfort_noise,
+                            stages=stages, staged_fallback_s=args.staged_fallback)
+    rules = ["staged", "model", "silence"]
 
     session = Path(args.out) / datetime.now().strftime("%Y%m%d-%H%M%S")
     session.mkdir(parents=True, exist_ok=True)
@@ -204,10 +214,10 @@ def main() -> int:
     resample = Decimator(rate // SAMPLE_RATE) if rate != SAMPLE_RATE else None
 
     print(f"mic      : {mic}   (use a headset!)")
-    print(f"endpoint : {detector.endpoint}  (model threshold {scorer.threshold:.3f}, silence {args.silence:.2f}s, "
-          f"comfort noise {args.comfort_noise})")
+    print(f"endpoint : {detector.endpoint}  (staged {' '.join(args.stages)} fallback {args.staged_fallback:g}s | "
+          f"model {scorer.threshold:.3f} | silence {args.silence:.2f}s | comfort noise {args.comfort_noise})")
     print(f"saving   : {session}")
-    print("keys     : w = last decision wrong   m = switch model/silence   q = quit")
+    print("keys     : w = last decision wrong   m = next rule (staged/model/silence)   q = quit")
     print("\nSay something to the bot.\n")
 
     events, last_decision, pushed = [], None, 0
@@ -224,7 +234,7 @@ def main() -> int:
                 if key == "q":
                     break
                 if key == "m":
-                    detector.endpoint = "silence" if detector.endpoint == "model" else "model"
+                    detector.endpoint = rules[(rules.index(detector.endpoint) + 1) % len(rules)]
                     print(f"           -- endpoint: {detector.endpoint} --")
                 if key == "w" and last_decision is not None:
                     last_decision["wrong"] = True
