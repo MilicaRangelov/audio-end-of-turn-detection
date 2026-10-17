@@ -222,7 +222,8 @@ def main() -> int:
     resample = Decimator(rate // SAMPLE_RATE) if rate != SAMPLE_RATE else None
 
     print(f"mic      : {mic}   (use a headset!)")
-    print(f"endpoint : {detector.endpoint}  (staged {' '.join(args.stages)} fallback {args.staged_fallback:g}s | "
+    staged_now = " ".join(f"{d / SAMPLE_RATE:g}:{t:.2f}" for d, t in detector.stages)  # after any profile load
+    print(f"endpoint : {detector.endpoint}  (staged {staged_now} fallback {detector.staged_fallback / SAMPLE_RATE:g}s | "
           f"model {scorer.threshold:.3f} | silence {args.silence:.2f}s | comfort noise {args.comfort_noise})")
     print(f"saving   : {session}")
     print("keys     : w = last decision wrong   m = next rule (staged/model/silence)   q = quit")
@@ -311,7 +312,8 @@ def main() -> int:
             f.write(json.dumps(d) + "\n")
     summary = {"seconds": pushed / SAMPLE_RATE, "model": args.model, "threshold": scorer.threshold,
                "silence_s": args.silence, "comfort_noise": args.comfort_noise, "think_s": args.think,
-               "stages": args.stages, "staged_fallback_s": args.staged_fallback,
+               "stages_command_line": args.stages, "stages_start": staged_now,
+               "staged_fallback_s": args.staged_fallback,
                "adapt": ({"final": adapter.describe(), "changes": adapter.changes} if adapter else None),
                "by_endpoint": summarize(events)}
     (session / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
