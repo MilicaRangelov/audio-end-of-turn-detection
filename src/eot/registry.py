@@ -50,6 +50,8 @@ MODELS = [
     Entry("current-onnx", "Current model, ONNX fp32", "runs/clean-seed1/onnx/eot-fp32.onnx"),
     Entry("current-int8", "Current model, ONNX int8 (10 MB, fastest)", "runs/clean-seed1/onnx/eot-int8.onnx"),
     Entry("gate-aug", "Noise-suppression augmented (gate-aug-seed1)", "runs/gate-aug-seed1/best.pt"),
+    Entry("gate-aug-onnx", "Noise-suppression augmented, ONNX fp32", "runs/gate-aug-seed1/onnx/eot-fp32.onnx"),
+    Entry("gate-aug-int8", "Noise-suppression augmented, ONNX int8", "runs/gate-aug-seed1/onnx/eot-int8.onnx"),
     Entry("smart-turn", "smart-turn v3.2 (published reference)", "data/raw/smart-turn-v3/smart-turn-v3.2-cpu.onnx",
           reference=True),
     Entry("seed0", "Same setup, seed 0", "runs/gate-C-20260925-215507/best.pt"),
