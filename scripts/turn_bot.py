@@ -166,6 +166,8 @@ def main() -> int:
     parser.add_argument("--stages", nargs="+", default=["0.2:0.6", "0.5:0.3"],
                         help="staged rule checks, seconds:threshold")
     parser.add_argument("--staged-fallback", type=float, default=1.0)
+    parser.add_argument("--full-window", action="store_true",
+                        help="old behaviour: feed the last 8 s of everything, not only the current turn")
     parser.add_argument("--silence", type=float, default=0.7, help="seconds of silence for the classic rule")
     parser.add_argument("--model", default=str(REPO_ROOT / "runs" / "clean-seed1" / "best.pt"))
     parser.add_argument("--torch-device", default="cpu")
@@ -203,7 +205,7 @@ def main() -> int:
     scorer = EotScorer(args.model, device=args.torch_device, threads=args.threads, threshold=args.threshold)
     stages = [tuple(map(float, s.split(":"))) for s in args.stages]
     detector = TurnDetector(scorer, endpoint=args.endpoint, silence_s=args.silence, comfort_noise=args.comfort_noise,
-                            stages=stages, staged_fallback_s=args.staged_fallback)
+                            stages=stages, staged_fallback_s=args.staged_fallback, full_window=args.full_window)
     rules = ["staged", "model", "silence"]
 
     session = Path(args.out) / datetime.now().strftime("%Y%m%d-%H%M%S")

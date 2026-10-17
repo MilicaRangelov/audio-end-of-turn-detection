@@ -55,6 +55,8 @@ def main() -> int:
     parser.add_argument("--stages", nargs="+", default=["0.2:0.6", "0.5:0.3"],
                         help="staged rule checks, seconds:threshold")
     parser.add_argument("--staged-fallback", type=float, default=1.0)
+    parser.add_argument("--full-window", action="store_true",
+                        help="old behaviour: feed the last 8 s of everything, not only the current turn")
     parser.add_argument("--silence", type=float, default=0.7, help="seconds of silence for the classic rule")
     parser.add_argument("--comfort-noise", type=float, default=0.0, help="noise RMS added to the model window")
     parser.add_argument("--bot", nargs="*", default=[], help="bot-speaking intervals, seconds: 0-3.5 6-9")
@@ -67,7 +69,7 @@ def main() -> int:
     scorer = EotScorer(args.model, device=args.device, threads=args.threads, threshold=args.threshold)
     stages = [tuple(map(float, s.split(":"))) for s in args.stages]
     detector = TurnDetector(scorer, endpoint=args.endpoint, silence_s=args.silence, comfort_noise=args.comfort_noise,
-                            stages=stages, staged_fallback_s=args.staged_fallback)
+                            stages=stages, staged_fallback_s=args.staged_fallback, full_window=args.full_window)
     bot = parse_intervals(args.bot)
     stopped = [False] * len(bot)
 

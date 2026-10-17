@@ -32,7 +32,7 @@ from eot.metrics import HEADER, evaluate, sigmoid  # noqa: E402
 WHISPER = REPO_ROOT / "data" / "raw" / "whisper-tiny"
 
 
-def score_checkpoint(path: str, mel: np.memmap, batch: int) -> np.ndarray:
+def score_checkpoint(path: str, mel: np.memmap, batch: int, gate: float | None = None) -> np.ndarray:
     from eot.model import EotModel
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -44,6 +44,10 @@ def score_checkpoint(path: str, mel: np.memmap, batch: int) -> np.ndarray:
     with torch.no_grad(), torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
         for i in range(0, mel.shape[0], batch):
             x = torch.from_numpy(np.asarray(mel[i : i + batch], dtype=np.float32)).to(device)
+            if gate is not None:
+                from eot.augment import noise_gate
+
+                x = noise_gate(x, gate)
             out.append(model(x).float().cpu().numpy())
     return sigmoid(np.concatenate(out))
 
@@ -68,20 +72,27 @@ def main() -> int:
     parser.add_argument("--checkpoint", help="our .pt checkpoint")
     parser.add_argument("--onnx", help="an ONNX model taking [batch, 80, 800]")
     parser.add_argument("--batch", type=int, default=128)
+    parser.add_argument("--gate", type=float, default=None,
+                        help="simulate a noise-suppressing microphone: gate frames this far below the "
+                             "loudest one (normalised units, 0.75 = 30 dB; eot.augment). .pt only")
     parser.add_argument("--json", default=None)
     args = parser.parse_args()
     if bool(args.checkpoint) == bool(args.onnx):
         sys.exit("give exactly one of --checkpoint or --onnx")
+    if args.gate is not None and args.onnx:
+        sys.exit("--gate is supported for --checkpoint only")
 
     cache = open_cache(args.cache)
     labels = cache.labels().astype(bool)
     t0 = time.time()
-    probs = score_checkpoint(args.checkpoint, cache.mel, args.batch) if args.checkpoint else score_onnx(args.onnx, cache.mel, args.batch)
+    probs = (score_checkpoint(args.checkpoint, cache.mel, args.batch, args.gate) if args.checkpoint
+             else score_onnx(args.onnx, cache.mel, args.batch))
     elapsed = time.time() - t0
 
     result = evaluate(labels, probs, groups={"language": cache.column("language"), "kind": cache.column("kind")})
     print(f"model : {args.checkpoint or args.onnx}")
-    print(f"cache : {args.cache}  ({len(cache):,} windows, {elapsed:.0f}s)\n")
+    print(f"cache : {args.cache}  ({len(cache):,} windows, {elapsed:.0f}s)"
+          + (f"   noise gate {args.gate:g}" if args.gate is not None else "") + "\n")
     print(HEADER)
     print("-" * len(HEADER))
     print(result.row("ALL"))

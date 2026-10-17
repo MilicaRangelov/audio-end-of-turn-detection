@@ -89,7 +89,6 @@ class EotScorer:
     """
 
     SMART_TURN_THRESHOLD = 0.5
-    PRE_ROLL_S = 0.5  # audio kept before the turn start for turn_audio_only models
 
     def __init__(self, model: str | Path, device: str = "cpu", threads: int | None = None,
                  threshold: float | None = None, calibration: str | Path | None = None):
@@ -108,7 +107,11 @@ class EotScorer:
             self.session = ort.InferenceSession(str(self.path), opts, providers=["CPUExecutionProvider"])
             self.device = "cpu"
             self.smart_turn = "logit" not in [o.name for o in self.session.get_outputs()]
-        self.turn_audio_only = self.smart_turn
+        # Both models are fed the current turn only, as they were trained:
+        # ours on single-utterance windows front-padded with zeros
+        # (eot.windows.cut), smart-turn on single-turn clips padded at the end.
+        # pre_roll_s = audio kept before the VAD's turn start.
+        self.pre_roll_s = 0.5 if self.smart_turn else 0.2
         if self.smart_turn:
             self.scale, self.bias, self.calibration = 1.0, 0.0, "none (smart-turn, raw probability)"
             self.threshold = threshold if threshold is not None else self.SMART_TURN_THRESHOLD
@@ -230,8 +233,12 @@ class TurnDetector:
                  min_turn_s: float = MIN_TURN_S, min_speech_frames: int = 2, buffer_s: float = 10.0,
                  endpoint: str = "model", silence_s: float = SILENCE_S,
                  classic_barge_in_s: float = CLASSIC_BARGE_IN_S, comfort_noise: float = 0.0,
-                 stages=STAGES, staged_fallback_s: float = STAGED_FALLBACK_S):
+                 stages=STAGES, staged_fallback_s: float = STAGED_FALLBACK_S, full_window: bool = False):
         self.scorer = scorer
+        # full_window=True feeds the last 8 s of everything (previous turns
+        # included) - the pre-2026-10-17 behaviour, a train/serve mismatch kept
+        # only for comparison.
+        self.full_window = full_window
         self.vad = vad or SileroVad()
         self.endpoint = endpoint  # "model", "staged" or "silence"; may be changed between pushes
         if endpoint != "silence" and scorer is None:
@@ -387,8 +394,10 @@ class TurnDetector:
             if k > 0 and self.bot_speaking and not s.barged:
                 return ev  # barge-in is decided at the first check only
             window = self._window(due)
-            if getattr(self.scorer, "turn_audio_only", False):
-                pre = int(self.scorer.PRE_ROLL_S * SAMPLE_RATE)
+            if not self.full_window:
+                # Only the current turn, as in training (eot.windows.cut): the
+                # scorer pads the rest of the 8 s with zeros.
+                pre = int(self.scorer.pre_roll_s * SAMPLE_RATE)
                 keep = due - max(self.buf_start, s.turn_start - pre)
                 window = window[-keep:]
             if self.comfort_noise:
