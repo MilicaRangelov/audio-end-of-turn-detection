@@ -59,6 +59,7 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 from eot.audio import decode  # noqa: E402
 from eot.config import SAMPLE_RATE  # noqa: E402
+from eot.adapt import ThresholdAdapter  # noqa: E402
 from eot.runtime import EotScorer, TurnDetector  # noqa: E402
 from live_mic import Decimator, open_stream, read_key  # noqa: E402
 
@@ -181,6 +182,10 @@ def main() -> int:
     parser.add_argument("--device", default=None, help="input device index or name")
     parser.add_argument("--out", default=str(REPO_ROOT / "runs" / "bot"))
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--adapt", action="store_true",
+                        help="adapt the staged thresholds to the speaker from cut-ins / late answers (eot.adapt)")
+    parser.add_argument("--profile", default=str(REPO_ROOT / "runs" / "bot" / "adapt-profile.json"),
+                        help="where --adapt keeps the learned thresholds, per model")
     args = parser.parse_args()
 
     import sounddevice as sd
@@ -207,6 +212,7 @@ def main() -> int:
     detector = TurnDetector(scorer, endpoint=args.endpoint, silence_s=args.silence, comfort_noise=args.comfort_noise,
                             stages=stages, staged_fallback_s=args.staged_fallback, full_window=args.full_window)
     rules = ["staged", "model", "silence"]
+    adapter = ThresholdAdapter(detector, Path(args.profile), key=str(Path(args.model).resolve())) if args.adapt else None
 
     session = Path(args.out) / datetime.now().strftime("%Y%m%d-%H%M%S")
     session.mkdir(parents=True, exist_ok=True)
@@ -220,6 +226,8 @@ def main() -> int:
           f"model {scorer.threshold:.3f} | silence {args.silence:.2f}s | comfort noise {args.comfort_noise})")
     print(f"saving   : {session}")
     print("keys     : w = last decision wrong   m = next rule (staged/model/silence)   q = quit")
+    if adapter:
+        print(f"adapt    : ON, starting from {adapter.describe()}  (profile {args.profile})")
     print("\nSay something to the bot.\n")
 
     events, last_decision, pushed = [], None, 0
@@ -241,6 +249,8 @@ def main() -> int:
                 if key == "w" and last_decision is not None:
                     last_decision["wrong"] = True
                     print(f"           -- marked wrong: {last_decision['type']} at {last_decision['t']:.2f}s --")
+                    if adapter and (msg := adapter.on_wrong(last_decision)):
+                        print(f"           {msg}")
                 try:
                     block = blocks.get(timeout=0.02)
                 except queue.Empty:
@@ -256,6 +266,8 @@ def main() -> int:
                     log({"type": "bot_start", "t": pushed / SAMPLE_RATE, "reason": kind, "text": text})
                     print(f"           BOT: {text}")
                 detector.bot_speaking = bot.playing
+                if adapter and (msg := adapter.tick(pushed / SAMPLE_RATE)):
+                    print(f"           {msg}")
                 if block is None:
                     continue
 
@@ -266,6 +278,8 @@ def main() -> int:
                 for e in detector.push(block):
                     d = asdict(e)
                     log(d)
+                    if adapter and (msg := adapter.on_event(d)):
+                        print(f"           {msg}")
                     if e.type in ("speech_end", "resume"):
                         continue
                     print(e.line(), flush=True)
@@ -288,6 +302,8 @@ def main() -> int:
     finally:
         sd.stop()
         wav.close()
+        if adapter:
+            adapter.save()
 
     sf.write(session / "bot.wav", bot.render(pushed), SAMPLE_RATE, subtype="PCM_16")
     with open(session / "events.jsonl", "w", encoding="utf-8") as f:
@@ -296,6 +312,7 @@ def main() -> int:
     summary = {"seconds": pushed / SAMPLE_RATE, "model": args.model, "threshold": scorer.threshold,
                "silence_s": args.silence, "comfort_noise": args.comfort_noise, "think_s": args.think,
                "stages": args.stages, "staged_fallback_s": args.staged_fallback,
+               "adapt": ({"final": adapter.describe(), "changes": adapter.changes} if adapter else None),
                "by_endpoint": summarize(events)}
     (session / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
@@ -305,6 +322,8 @@ def main() -> int:
         for k, v in sorted(s["counts"].items()):
             if not k.endswith("WRONG"):
                 print(f"      {k:<24}{v:>4}   marked wrong {s['counts'].get(k + ' WRONG', 0)}")
+    if adapter:
+        print(f"adapted thresholds: {adapter.describe()}  ({len(adapter.changes)} changes, saved to the profile)")
     print(f"saved {session}")
     return 0
 
