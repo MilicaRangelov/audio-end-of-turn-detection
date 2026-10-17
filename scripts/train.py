@@ -37,6 +37,7 @@ from torch.utils.data import DataLoader, WeightedRandomSampler
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
+from eot.augment import random_noise_gate  # noqa: E402
 from eot.dataset import open_datasets  # noqa: E402
 from eot.metrics import HEADER, evaluate  # noqa: E402
 from eot.model import EotModel  # noqa: E402
@@ -110,6 +111,12 @@ def main() -> int:
     parser.add_argument("--save-every-epoch", action="store_true",
                         help="also keep epoch-NN.pt for every epoch")
     parser.add_argument("--no-amp", action="store_true")
+    parser.add_argument("--gate-p", type=float, default=0.0,
+                        help="share of training windows given a simulated noise-suppression gate "
+                             "(eot.augment). Without it the model calls ~90%% of pauses 'end' on "
+                             "gated audio (Scicom val, 20 dB gate: AUC 0.932 -> 0.677)")
+    parser.add_argument("--gate-gap", type=float, nargs=2, default=[0.5, 1.0], metavar=("LO", "HI"),
+                        help="gate depth range below the loudest frame, normalised units (0.5 = 20 dB, 1.0 = 40 dB)")
     parser.add_argument("--whisper", default=str(WHISPER))
     args = parser.parse_args()
 
@@ -157,7 +164,11 @@ def main() -> int:
         optimiser, max_lr=[g["lr"] for g in optimiser.param_groups], total_steps=max(steps, 1), pct_start=0.1
     )
 
+    gate_gen = torch.Generator().manual_seed(args.seed)
     print(f"gate {args.gate}: {cfg}")
+    if args.gate_p:
+        print(f"augmentation: noise gate on {args.gate_p:.0%} of training windows, "
+              f"depth {args.gate_gap[0]:g}-{args.gate_gap[1]:g}")
     print(f"train: {train_ds.describe()}")
     if args.mix:
         print(f"  mixed to shares {list(args.mix)} over {len(train_loader) * args.batch:,} "
@@ -179,6 +190,8 @@ def main() -> int:
         for mel, y, _ in train_loader:
             mel = mel.to(device, non_blocking=True)
             y = y.to(device, non_blocking=True)
+            if args.gate_p:
+                mel = random_noise_gate(mel, args.gate_p, *args.gate_gap, generator=gate_gen)
             with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=amp_dtype is not None):
                 logits = model(mel)
             loss = F.binary_cross_entropy_with_logits(logits.float(), y)
