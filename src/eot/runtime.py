@@ -240,6 +240,41 @@ class TurnDetector:
         self.vad_pos = 0            # samples consumed by the VAD
         self.s = _State()
 
+    # -- read-only status (for displays)
+
+    @property
+    def now_s(self) -> float:
+        return self.n / SAMPLE_RATE
+
+    @property
+    def in_speech(self) -> bool:
+        return self.s.in_speech
+
+    @property
+    def pause_since_s(self) -> float | None:
+        """Stream time the current undecided/held pause started, else None."""
+        return None if self.s.speech_end is None else self.s.speech_end / SAMPLE_RATE
+
+    def rule_checks(self) -> list[tuple[float, float]]:
+        """(seconds after speech end, threshold) of the current rule; [] for silence."""
+        if self.endpoint == "silence":
+            return []
+        checks, _ = self._checks()
+        return [(d / SAMPLE_RATE, t) for d, t in checks]
+
+    def window_now(self) -> np.ndarray:
+        """The model window ending at the newest sample (comfort noise included).
+
+        Uses its own noise generator, so display probes never change the
+        decisions (live and replay stay identical).
+        """
+        w = self._window(self.n)
+        if self.comfort_noise:
+            if not hasattr(self, "_probe_rng"):
+                self._probe_rng = np.random.default_rng(1)
+            w = w + self._probe_rng.normal(0.0, self.comfort_noise, w.size).astype(np.float32)
+        return w
+
     # -- helpers
 
     def _t(self, sample: int) -> float:

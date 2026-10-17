@@ -1,0 +1,65 @@
+"""The trained models worth running live, with readable names.
+
+One list, so the bot menu, calibrate_all.py and any later comparison agree on
+what "the seed 2 model" is. Left out on purpose: the frozen-encoder gate B
+model (769 trainable parameters, a pipeline test) and the leaky Easy-Turn run
+(its Easy-Turn numbers are contaminated).
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+@dataclass(frozen=True)
+class Entry:
+    key: str
+    label: str
+    path: str  # relative to the repo
+
+    @property
+    def file(self) -> Path:
+        return REPO_ROOT / self.path
+
+    @property
+    def available(self) -> bool:
+        return self.file.exists()
+
+    @property
+    def calibrated(self) -> bool:
+        """Same rule as EotScorer: .pt -> 'pytorch' entry, eot-fp32 falls back to it."""
+        onnx = self.file.suffix == ".onnx"
+        run = self.file.parent.parent if onnx else self.file.parent
+        path = run / "calibration.json"
+        if not path.exists():
+            return False
+        entries = json.loads(path.read_text(encoding="utf-8"))
+        name = self.file.stem if onnx else "pytorch"
+        return name in entries or (name == "eot-fp32" and "pytorch" in entries)
+
+
+MODELS = [
+    Entry("current", "Current model (clean-seed1), PyTorch", "runs/clean-seed1/best.pt"),
+    Entry("current-onnx", "Current model, ONNX fp32", "runs/clean-seed1/onnx/eot-fp32.onnx"),
+    Entry("current-int8", "Current model, ONNX int8 (10 MB, fastest)", "runs/clean-seed1/onnx/eot-int8.onnx"),
+    Entry("seed0", "Same setup, seed 0", "runs/gate-C-20260925-215507/best.pt"),
+    Entry("seed2", "Same setup, seed 2", "runs/clean-seed2/best.pt"),
+    Entry("mix50", "Mix 0.5/0.5 Scicom / Easy-Turn", "runs/mix50-seed0/best.pt"),
+    Entry("scicom-398k", "Scicom only, 398k windows (no Easy-Turn)", "runs/gate-C-20260925-192819/best.pt"),
+    Entry("reference", "First reference model, 100k Scicom", "runs/gate-C-20260915-194922/best.pt"),
+    Entry("jitter", "100k Scicom, delay jitter 0-0.5 s", "runs/gate-C-20260915-202515/best.pt"),
+]
+
+
+def find(key_or_path: str) -> Entry:
+    """A registry key, or any model path (wrapped in an ad-hoc entry)."""
+    for e in MODELS:
+        if e.key == key_or_path:
+            return e
+    p = Path(key_or_path)
+    rel = p.resolve().relative_to(REPO_ROOT) if p.resolve().is_relative_to(REPO_ROOT) else p
+    return Entry(p.stem, str(rel), str(rel))
