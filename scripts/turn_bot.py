@@ -5,7 +5,7 @@ The point is to SEE and FEEL the endpointing. A window shows, live, what the
 detector thinks - you speaking, the pause, the model's probability with the
 thresholds it is compared to, every decision - and the bot answers (a short
 "ding", then a fixed phrase in a Windows voice) when it decides your turn is
-over. While it talks, barge-in is active: talk over it and it stops (a "mhm"
+over - by default a short acknowledgement ("Okay.", "Mm-hm."). While it talks, barge-in is active: talk over it and it stops (a "mhm"
 should let it continue). After a barge-in it goes quiet and listens.
 
 Pick the model from a menu at start (all trained models, eot.registry), or
@@ -24,6 +24,7 @@ Barge-in for both model rules = model OR >= 0.85 s of speech.
 Use a HEADSET - through speakers the microphone hears the bot.
 
 Keys (window or console):  w = last decision wrong   m = next rule   q = quit
+                           l = the bot says a long sentence now (to practise barge-in)
 
 Saved to runs/bot/<timestamp>/: session.wav (microphone only - replay.py and
 label_session.py work on it), bot.wav (what the bot played, same timeline),
@@ -125,8 +126,8 @@ class Bot:
     def __init__(self, sd, replies, rate: int, earcons: bool, phrases: bool):
         self.sd, self.replies, self.rate = sd, replies, rate
         self.earcons, self.phrases = earcons, phrases
-        self.ding = tones([660, 880], rate)
-        self.stop_sound = tones([440, 300], rate, volume=0.12)
+        self.ding = tones([660, 880], rate, volume=0.05)
+        self.stop_sound = tones([440, 300], rate, volume=0.04)
         self.playing, self.until, self.text = False, 0.0, ""
         self.track: list[list] = []  # [start_sample, audio16k, stop_sample]
 
@@ -240,6 +241,10 @@ class Session:
         if k == "m":
             self.detector.endpoint = RULES[(RULES.index(self.detector.endpoint) + 1) % len(RULES)]
             self._say(f"-- rule: {self.detector.endpoint} --")
+        if k == "l" and not self.bot.playing and self.bot.phrases:
+            # a long sentence on demand, to talk over (barge-in practice)
+            self.reply_at = None
+            self._bot_start(time.perf_counter(), long=True)
         if k == "w" and self.last_decision is not None:
             self.last_decision["wrong"] = True
             self._say(f"-- marked wrong: {self.last_decision['type']} at {self.last_decision['t']:.2f}s --")
@@ -251,8 +256,10 @@ class Session:
     def _flash(self, text: str, colour: str, seconds: float = 1.5) -> None:
         self.flash = (text, colour, self.now_s + seconds)
 
-    def _bot_start(self, now: float) -> None:
-        text = self.bot.say(now, self.pushed, long=random.random() < self.args.long_share)
+    def _bot_start(self, now: float, long: bool | None = None) -> None:
+        if long is None:
+            long = random.random() < self.args.long_share
+        text = self.bot.say(now, self.pushed, long=long)
         if self.bot.playing:
             self.bot_iv.append([self.now_s, None])
         self._log({"type": "bot_start", "t": self.now_s, "reason": "reply", "text": text})
@@ -310,12 +317,12 @@ class Session:
                 how = f"{self.args.silence:g} s of silence"
             else:
                 how = f"P={d['p']:.2f}"
-            self._flash(f"TURN ENDED ✓   ({how})", "#1b9e3e")
+            self._flash(f"TURN ENDED âœ“   ({how})", "#1b9e3e")
             self.reply_at = now + self.args.think  # only a normal turn end gets an answer
         elif kind == "hold":
             k = 0 if not d["reason"] else 1
             thr = checks[k][1] if k < len(checks) else float("nan")
-            self._flash(f"NOT FINISHED – waiting   (P={d['p']:.2f} < {thr:.2f})", "#c98a00")
+            self._flash(f"NOT FINISHED â€“ waiting   (P={d['p']:.2f} < {thr:.2f})", "#c98a00")
         elif kind == "barge_in":
             self.reply_at = None  # after a barge-in the bot goes quiet and listens
             self.bot.stop(now, self.pushed)
@@ -324,7 +331,7 @@ class Session:
         elif kind == "backchannel":
             self._flash("BACKCHANNEL   bot keeps talking", "#7f7f7f")
         elif kind == "noise":
-            self._flash("short sound – ignored", "#9a9a9a", 0.8)
+            self._flash("short sound â€“ ignored", "#9a9a9a", 0.8)
 
     def _probe(self) -> None:
         """Model probability every 0.1 s during a pause, for the curve on screen."""
@@ -342,14 +349,14 @@ class Session:
         if self.flash and self.now_s < self.flash[2]:
             return self.flash[0], self.flash[1]
         if self.bot.playing and self.detector.in_speech:
-            return "YOU'RE TALKING OVER THE BOT …", "#e05a00"
+            return "YOU'RE TALKING OVER THE BOT â€¦", "#e05a00"
         if self.bot.playing:
             return "BOT SPEAKING", "#7b3fa0"
         if self.detector.in_speech:
             return "YOU'RE SPEAKING", "#1f77b4"
         since = self.detector.pause_since_s
         if since is not None:
-            return f"PAUSE {int((self.detector.now_s - since) * 1000)} ms – THINKING …", "#e08a00"
+            return f"PAUSE {int((self.detector.now_s - since) * 1000)} ms â€“ THINKING â€¦", "#e08a00"
         return "LISTENING", "#555555"
 
     def close(self) -> dict:
@@ -536,7 +543,7 @@ class Window:
                 y = py(d["p"])
                 c.create_oval(tx - 5, y - 5, tx + 5, y + 5, fill=col, outline="white")
             if d.get("wrong"):
-                c.create_text(tx, pb - 10, text="✗ wrong", fill="#d62728", font=("Segoe UI", 9, "bold"))
+                c.create_text(tx, pb - 10, text="âœ— wrong", fill="#d62728", font=("Segoe UI", 9, "bold"))
 
         text, colour = s.status()
         self.status.configure(text=text, fg=colour)
@@ -550,7 +557,7 @@ class Window:
         self.info.configure(text=(
             f"turns ended {counts['end_of_turn']}   waits {counts['hold']}   barge-ins {counts['barge_in']}   "
             f"backchannels {counts['backchannel']}   marked wrong {wrong}      "
-            f"keys:  w = last decision wrong   m = next rule   q = quit"))
+            f"keys:  w = last decision wrong   l = long sentence (to interrupt)   m = next rule   q = quit"))
 
 
 # --------------------------------------------------------------------------- main
@@ -574,7 +581,8 @@ def main() -> int:
     parser.add_argument("--no-probe", action="store_true", help="no probability curve during pauses")
     parser.add_argument("--no-gui", action="store_true", help="console only")
     parser.add_argument("--think", type=float, default=0.0, help="extra seconds before the bot answers")
-    parser.add_argument("--long-share", type=float, default=0.6, help="share of long replies")
+    parser.add_argument("--long-share", type=float, default=0.0,
+                        help="share of long replies (default 0: short acknowledgements; press l for a long one)")
     parser.add_argument("--voice", default="Microsoft Zira Desktop")
     parser.add_argument("--device", default=None, help="input device index or name")
     parser.add_argument("--out", default=str(REPO_ROOT / "runs" / "bot"))
@@ -600,7 +608,7 @@ def main() -> int:
     print(f"saving: {session.dir}\n")
     try:
         if args.no_gui:
-            print("keys: w = last decision wrong   m = next rule   q = quit\n")
+            print("keys: w = last decision wrong   l = long sentence   m = next rule   q = quit\n")
             with session.stream:
                 while session.key(read_key() or ""):
                     session.step()
