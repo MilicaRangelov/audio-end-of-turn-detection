@@ -20,6 +20,7 @@ class Entry:
     key: str
     label: str
     path: str  # relative to the repo
+    reference: bool = False  # outside model: raw probability, never calibrated here
 
     @property
     def file(self) -> Path:
@@ -32,6 +33,8 @@ class Entry:
     @property
     def calibrated(self) -> bool:
         """Same rule as EotScorer: .pt -> 'pytorch' entry, eot-fp32 falls back to it."""
+        if self.reference:
+            return True  # used as published
         onnx = self.file.suffix == ".onnx"
         run = self.file.parent.parent if onnx else self.file.parent
         path = run / "calibration.json"
@@ -46,6 +49,9 @@ MODELS = [
     Entry("current", "Current model (clean-seed1), PyTorch", "runs/clean-seed1/best.pt"),
     Entry("current-onnx", "Current model, ONNX fp32", "runs/clean-seed1/onnx/eot-fp32.onnx"),
     Entry("current-int8", "Current model, ONNX int8 (10 MB, fastest)", "runs/clean-seed1/onnx/eot-int8.onnx"),
+    Entry("gate-aug", "Noise-suppression augmented (gate-aug-seed1)", "runs/gate-aug-seed1/best.pt"),
+    Entry("smart-turn", "smart-turn v3.2 (published reference)", "data/raw/smart-turn-v3/smart-turn-v3.2-cpu.onnx",
+          reference=True),
     Entry("seed0", "Same setup, seed 0", "runs/gate-C-20260925-215507/best.pt"),
     Entry("seed2", "Same setup, seed 2", "runs/clean-seed2/best.pt"),
     Entry("mix50", "Mix 0.5/0.5 Scicom / Easy-Turn", "runs/mix50-seed0/best.pt"),
