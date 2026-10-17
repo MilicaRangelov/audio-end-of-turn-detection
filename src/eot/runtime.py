@@ -80,7 +80,16 @@ class EotScorer:
     from <run>/calibration.json. The ONNX fp32 export is the PyTorch model, so
     it falls back to the 'pytorch' entry; any other model without an entry runs
     uncalibrated and needs an explicit threshold.
+
+    The published smart-turn-v3 ONNX (no 'logit' output) is supported as an
+    outside reference, in its own conventions: probability straight from the
+    graph, threshold 0.5 by default, audio normalised and padded at the END
+    (WhisperFeatureExtractor), and only the current turn as input
+    (turn_audio_only - TurnDetector then cuts the window at the turn start).
     """
+
+    SMART_TURN_THRESHOLD = 0.5
+    PRE_ROLL_S = 0.5  # audio kept before the turn start for turn_audio_only models
 
     def __init__(self, model: str | Path, device: str = "cpu", threads: int | None = None,
                  threshold: float | None = None, calibration: str | Path | None = None):
@@ -89,6 +98,7 @@ class EotScorer:
         if threads:
             torch.set_num_threads(threads)
         self.onnx = self.path.suffix == ".onnx"
+        self.smart_turn = False
         if self.onnx:
             import onnxruntime as ort
 
@@ -97,6 +107,13 @@ class EotScorer:
                 opts.intra_op_num_threads = threads
             self.session = ort.InferenceSession(str(self.path), opts, providers=["CPUExecutionProvider"])
             self.device = "cpu"
+            self.smart_turn = "logit" not in [o.name for o in self.session.get_outputs()]
+        self.turn_audio_only = self.smart_turn
+        if self.smart_turn:
+            self.scale, self.bias, self.calibration = 1.0, 0.0, "none (smart-turn, raw probability)"
+            self.threshold = threshold if threshold is not None else self.SMART_TURN_THRESHOLD
+            self(np.zeros(SAMPLE_RATE, dtype=np.float32))
+            return
         else:
             from eot.model import EotModel
 
@@ -125,6 +142,10 @@ class EotScorer:
     def __call__(self, audio: np.ndarray) -> tuple[float, float]:
         """Returns (calibrated probability, compute ms). Shorter audio is front-padded."""
         t0 = time.perf_counter()
+        if self.smart_turn:
+            feats = log_mel(fit_window(audio, align="right", pad_side="end", normalize=True), device="cpu")
+            p = self.session.run(None, {"input_features": feats.unsqueeze(0).numpy()})[0]
+            return float(np.asarray(p).reshape(-1)[0]), (time.perf_counter() - t0) * 1000
         feats = log_mel(fit_window(audio), device=self.device)
         if self.onnx:
             z = self.session.run(["logit"], {"input_features": feats.unsqueeze(0).cpu().numpy()})[0]
@@ -366,6 +387,10 @@ class TurnDetector:
             if k > 0 and self.bot_speaking and not s.barged:
                 return ev  # barge-in is decided at the first check only
             window = self._window(due)
+            if getattr(self.scorer, "turn_audio_only", False):
+                pre = int(self.scorer.PRE_ROLL_S * SAMPLE_RATE)
+                keep = due - max(self.buf_start, s.turn_start - pre)
+                window = window[-keep:]
             if self.comfort_noise:
                 window = window + self.rng.normal(0.0, self.comfort_noise, window.size).astype(np.float32)
             p, ms = self.scorer(window)
