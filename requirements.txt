@@ -13,3 +13,4 @@ onnxscript>=0.7   # required by the torch.onnx exporter
 psutil>=7.2       # CPU / RAM measurement in the latency benchmark
 silero-vad>=6.2   # streaming voice activity detection in the runtime
 sounddevice>=0.5  # microphone input for the live demo
+anthropic>=1.15   # Claude replies in the Stage 2 voice bot
