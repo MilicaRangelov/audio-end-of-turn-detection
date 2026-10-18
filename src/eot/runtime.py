@@ -117,7 +117,7 @@ class EotScorer:
             self.threshold = threshold if threshold is not None else self.SMART_TURN_THRESHOLD
             self(np.zeros(SAMPLE_RATE, dtype=np.float32))
             return
-        else:
+        if not self.onnx:
             from eot.model import EotModel
 
             state = torch.load(self.path, map_location=device)
