@@ -41,11 +41,23 @@ RAW = REPO_ROOT / "data" / "raw"
 CACHE = REPO_ROOT / "data" / "cache"
 
 
+# Scicom file prefix per language code; scicom-eval holds validation + test of all 13.
+SCICOM_NAMES = {"en": "english", "fr": "french", "de": "german", "it": "italian", "ja": "japanese",
+                "ko": "korean", "zh": "mandarin", "pl": "polish", "pt": "portuguese", "ru": "russian",
+                "es": "spanish", "th": "thai", "tr": "turkish"}
+
+
 def split_files(lang: str, split: str) -> list[Path]:
     base = RAW / f"scicom-{lang}" / "data"
     if split == "train":
         return sorted(base.glob("*.parquet")) + sorted((base / "train").glob("*.parquet"))
-    return sorted((base / split).glob("*.parquet"))
+    if base.exists():
+        return sorted((base / split).glob("*.parquet"))
+    # Languages never downloaded for training (unseen-language tests): use scicom-eval.
+    files = sorted((RAW / "scicom-eval" / "data" / split).glob(f"ml-{SCICOM_NAMES[lang]}-*.parquet"))
+    if not files:
+        sys.exit(f"no {split} files for {lang} in scicom-{lang} or scicom-eval")
+    return files
 
 
 # --------------------------------------------------------------------------- phase 1

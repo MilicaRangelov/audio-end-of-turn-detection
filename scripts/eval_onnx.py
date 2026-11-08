@@ -65,6 +65,8 @@ def main() -> int:
                         help="how to read the model output; auto detects a "
                              "baked-in sigmoid from the value range")
     parser.add_argument("--json", default=None, help="write the full report here")
+    parser.add_argument("--save-scores", default=None,
+                        help="write per-clip labels/probs (.npz) for eot.stats CIs and paired tests")
     args = parser.parse_args()
 
     import torch
@@ -163,6 +165,13 @@ def main() -> int:
     print(f"\nthreshold at 5% FN : {result.threshold_at_5_fn:.4f}")
     print(f"AUC-ROC            : {result.auc_roc:.4f}")
     print(f"calibration (ECE)  : {result.ece:.4f}")
+
+    if args.save_scores:
+        from eot.stats import save_scores
+
+        save_scores(args.save_scores, labels, probs, np.arange(labels.size), groups=groups,
+                    model=model_name, data=args.data)
+        print(f"scores: {args.save_scores}")
 
     if args.json:
         out = Path(args.json)

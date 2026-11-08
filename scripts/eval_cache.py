@@ -76,6 +76,8 @@ def main() -> int:
                         help="simulate a noise-suppressing microphone: gate frames this far below the "
                              "loudest one (normalised units, 0.75 = 30 dB; eot.augment). .pt only")
     parser.add_argument("--json", default=None)
+    parser.add_argument("--save-scores", default=None,
+                        help="write per-window labels/probs/utterance (.npz) for eot.stats CIs and paired tests")
     args = parser.parse_args()
     if bool(args.checkpoint) == bool(args.onnx):
         sys.exit("give exactly one of --checkpoint or --onnx")
@@ -100,6 +102,15 @@ def main() -> int:
         if key.startswith("language="):
             print(res.row(key.split("=", 1)[1]))
     print(f"\nthreshold@5%FN {result.threshold_at_5_fn:.3f}   ECE {result.ece:.4f}")
+
+    if args.save_scores:
+        from eot.stats import save_scores
+
+        save_scores(args.save_scores, labels, probs, cache.column("utterance"),
+                    groups={"language": cache.column("language"), "kind": cache.column("kind")},
+                    model=args.checkpoint or args.onnx, data=args.cache,
+                    gate="" if args.gate is None else args.gate)
+        print(f"scores: {args.save_scores}")
 
     if args.json:
         Path(args.json).parent.mkdir(parents=True, exist_ok=True)

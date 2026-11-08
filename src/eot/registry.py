@@ -54,6 +54,8 @@ MODELS = [
     Entry("gate-aug-int8", "Noise-suppression augmented, ONNX int8", "runs/gate-aug-seed1/onnx/eot-int8.onnx"),
     Entry("smart-turn", "smart-turn v3.2 (published reference)", "data/raw/smart-turn-v3/smart-turn-v3.2-cpu.onnx",
           reference=True),
+    Entry("tail-swap", "Gate-aug recipe + tail swap 0.8 (no quiet-tail shortcut)", "runs/tailswap-seed1/best.pt"),
+    Entry("ami", "Tail-swap recipe + AMI real meetings in the mix", "runs/ami-seed1/best.pt"),
     Entry("seed0", "Same setup, seed 0", "runs/gate-C-20260925-215507/best.pt"),
     Entry("seed2", "Same setup, seed 2", "runs/clean-seed2/best.pt"),
     Entry("mix50", "Mix 0.5/0.5 Scicom / Easy-Turn", "runs/mix50-seed0/best.pt"),

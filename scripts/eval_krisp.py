@@ -82,6 +82,17 @@ def load_rows(path: Path):
 
 
 def score_model(checkpoint: str, windows: np.ndarray, device: str, batch: int) -> np.ndarray:
+    if checkpoint.endswith(".onnx"):  # e.g. smart-turn: same windows, same log-mel front end
+        import onnxruntime as ort
+
+        session = ort.InferenceSession(checkpoint, providers=["CPUExecutionProvider"])
+        name = session.get_inputs()[0].name
+        out = []
+        for i in range(0, windows.shape[0], batch):
+            mel = log_mel(windows[i : i + batch], device="cpu").numpy().astype(np.float32)
+            out.append(np.asarray(session.run(None, {name: mel})[0]).reshape(-1))
+        raw = np.concatenate(out).astype(np.float64)
+        return raw if raw.min() >= 0 and raw.max() <= 1 else sigmoid(raw)
     import torch
 
     from eot.model import EotModel
@@ -135,7 +146,7 @@ def best_j_for_scores(scores: np.ndarray, labels: np.ndarray) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--checkpoint", required=True)
+    parser.add_argument("--checkpoint", required=True, help=".pt checkpoint or .onnx model taking [batch, 80, 800]")
     parser.add_argument("--delays", type=float, nargs="+", default=[0.2],
                         help="decision latencies to evaluate at")
     parser.add_argument("--data", default=str(KRISP))
@@ -143,6 +154,9 @@ def main() -> int:
     parser.add_argument("--batch", type=int, default=32)
     parser.add_argument("--limit", type=int, default=None, help="random subsample, for a quick check")
     parser.add_argument("--json", default=str(REPO_ROOT / "runs" / "krisp-baseline.json"))
+    parser.add_argument("--save-scores", default=None,
+                        help="per-clip labels/probs (.npz, clustered by speaker) for eot.stats; with several "
+                             "delays the delay is appended to the file name")
     args = parser.parse_args()
 
     t0 = time.time()
@@ -206,6 +220,15 @@ def main() -> int:
         ])
         probs = score_model(args.checkpoint, windows, args.device, args.batch)
         result = evaluate(labels, probs, groups={"gender": genders})
+        if args.save_scores:
+            from eot.stats import save_scores
+
+            out_scores = Path(args.save_scores)
+            if len(args.delays) > 1:
+                out_scores = out_scores.with_name(f"{out_scores.stem}-{delay:.2f}{out_scores.suffix}")
+            save_scores(out_scores, labels, probs, [m["speaker"] for m in meta],
+                        groups={"gender": genders}, model=args.checkpoint, data=args.data, delay=delay)
+            print(f"    scores: {out_scores}")
         print(result.row(f"model    @ {delay:.2f}s"))
 
         best_model = best_j_for_scores(probs, labels)

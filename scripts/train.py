@@ -37,7 +37,7 @@ from torch.utils.data import DataLoader, WeightedRandomSampler
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from eot.augment import random_noise_gate  # noqa: E402
+from eot.augment import random_noise_gate, random_tail_swap  # noqa: E402
 from eot.dataset import open_datasets  # noqa: E402
 from eot.metrics import HEADER, evaluate  # noqa: E402
 from eot.model import EotModel  # noqa: E402
@@ -117,6 +117,10 @@ def main() -> int:
                              "gated audio (Scicom val, 20 dB gate: AUC 0.932 -> 0.677)")
     parser.add_argument("--gate-gap", type=float, nargs=2, default=[0.5, 1.0], metavar=("LO", "HI"),
                         help="gate depth range below the loudest frame, normalised units (0.5 = 20 dB, 1.0 = 40 dB)")
+    parser.add_argument("--tail-swap-p", type=float, default=0.0,
+                        help="share of training windows whose last 200 ms are swapped with the tail of another "
+                             "random window of the batch (any label; eot.augment.random_tail_swap). Removes the "
+                             "'quiet tail = end' shortcut measured by scripts/tail_shortcut.py")
     parser.add_argument("--whisper", default=str(WHISPER))
     args = parser.parse_args()
 
@@ -166,6 +170,8 @@ def main() -> int:
 
     gate_gen = torch.Generator().manual_seed(args.seed)
     print(f"gate {args.gate}: {cfg}")
+    if args.tail_swap_p:
+        print(f"augmentation: tail swap on {args.tail_swap_p:.0%} of training windows (last 200 ms)")
     if args.gate_p:
         print(f"augmentation: noise gate on {args.gate_p:.0%} of training windows, "
               f"depth {args.gate_gap[0]:g}-{args.gate_gap[1]:g}")
@@ -190,6 +196,8 @@ def main() -> int:
         for mel, y, _ in train_loader:
             mel = mel.to(device, non_blocking=True)
             y = y.to(device, non_blocking=True)
+            if args.tail_swap_p:  # before the gate: a swapped tail can then be gated like real audio
+                mel = random_tail_swap(mel, args.tail_swap_p, generator=gate_gen)
             if args.gate_p:
                 mel = random_noise_gate(mel, args.gate_p, *args.gate_gap, generator=gate_gen)
             with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=amp_dtype is not None):
