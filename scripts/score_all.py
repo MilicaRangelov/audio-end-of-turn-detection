@@ -15,6 +15,8 @@ Sets:
     krisp-0.2        Krisp at 0.2 s, clustered by speaker (.pt only)
     smart-turn       smart-turn-v3.2 test, 23 languages (needs data/raw/smart-turn-test)
     ami-eval         AMI eval meetings: real English conversation, 12 speakers (scripts/build_cache_ami.py)
+    rob-<src>-<cond> room-acoustics test caches (scripts/build_cache_acoustic.py), clustered by speaker;
+                     --sets rob picks every rob-* cache that exists
 
 Usage:
     python scripts/score_all.py                                  # default models, all sets
@@ -50,8 +52,8 @@ def command(model_path: Path, is_onnx: bool, name: str, out: Path) -> list[str] 
     """The evaluation command, or a string saying why this pair is skipped."""
     py = sys.executable
     model_args = ["--onnx" if is_onnx else "--checkpoint", str(model_path)]
-    if name in CACHE_SETS:
-        cache = CACHE / CACHE_SETS[name]
+    if name in CACHE_SETS or name.startswith("rob-"):
+        cache = CACHE / CACHE_SETS.get(name, name)
         if not (cache / "meta.json").exists():
             return f"cache {cache.name} not built"
         return [py, str(SCRIPTS / "eval_cache.py"), "--cache", str(cache), *model_args, "--save-scores", str(out)]
@@ -74,9 +76,19 @@ def command(model_path: Path, is_onnx: bool, name: str, out: Path) -> list[str] 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--models", nargs="+", default=DEFAULT_MODELS, help="registry keys or model paths")
-    parser.add_argument("--sets", nargs="+", default=ALL_SETS, choices=ALL_SETS)
+    parser.add_argument("--sets", nargs="+", default=ALL_SETS,
+                        help=f"{', '.join(ALL_SETS)}, rob-<source>-<condition>, or rob (all rob-* caches)")
     parser.add_argument("--list", action="store_true", help="only show what exists and what is missing")
     args = parser.parse_args()
+    sets = []
+    for s in args.sets:
+        if s == "rob":
+            sets += sorted(p.parent.name for p in CACHE.glob("rob-*/meta.json"))
+        elif s in ALL_SETS or s.startswith("rob-"):
+            sets.append(s)
+        else:
+            parser.error(f"unknown set {s}")
+    args.sets = sets
 
     t0 = time.time()
     skipped = []
