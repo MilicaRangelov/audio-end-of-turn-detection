@@ -108,6 +108,10 @@ def main() -> int:
                         help="which validation metric picks best.pt. FP at 5 pct FN is the "
                              "deployment operating point and is the default; AUC-PR "
                              "averages over all thresholds and can disagree with it.")
+    parser.add_argument("--select-groups", nargs="+", default=None, metavar="GROUP",
+                        help="pick best.pt by the MEAN of the --select metric over these validation groups "
+                             "(names as in val_by_language, e.g. ami-dev et-val2) instead of over all "
+                             "validation windows pooled, where the 46k Scicom val windows dominate")
     parser.add_argument("--save-every-epoch", action="store_true",
                         help="also keep epoch-NN.pt for every epoch")
     parser.add_argument("--no-amp", action="store_true")
@@ -228,7 +232,19 @@ def main() -> int:
                                            for k, v in result.groups.items()})
             line += f"  | val loss {val_loss:.4f}  acc {result.accuracy * 100:6.2f}%  AUC-PR {result.auc_pr:.4f}  FP@5FN {result.fp_at_5_fn * 100:.2f}%"
             # Higher is better for auc_pr; lower is better for the other two, so negate.
-            if args.select == "auc_pr":
+            if args.select_groups:
+                if args.select == "val_loss":
+                    raise SystemExit("--select-groups works with --select auc_pr or fp_at_5_fn only")
+                by_name = {k.split("=", 1)[1]: v for k, v in result.groups.items()}
+                missing = [g for g in args.select_groups if g not in by_name]
+                if missing:
+                    raise SystemExit(f"--select-groups: no validation group {missing}; have {sorted(by_name)}")
+                values = [getattr(by_name[g], args.select) for g in args.select_groups]
+                mean = float(np.mean(values))
+                score = mean if args.select == "auc_pr" else -mean
+                record["select_score"] = mean
+                line += f"  | select {args.select} mean({' '.join(args.select_groups)}) {mean * 100:.2f}%"
+            elif args.select == "auc_pr":
                 score = result.auc_pr
             elif args.select == "fp_at_5_fn":
                 score = -result.fp_at_5_fn
@@ -261,6 +277,8 @@ def main() -> int:
         shown = best_val if args.select == "auc_pr" else -best_val
         note = {"auc_pr": "chance = ~0.5", "fp_at_5_fn": "lower is better",
                 "val_loss": "lower is better"}[args.select]
+        if args.select_groups:
+            note += f"; mean over {' '.join(args.select_groups)}"
         print(f"GATE {args.gate}: best validation {args.select} {shown:.4f} "
               f"at epoch {best_key}  ({note})")
     print(f"artifacts: {out}")
