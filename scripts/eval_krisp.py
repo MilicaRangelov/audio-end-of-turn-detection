@@ -157,6 +157,10 @@ def main() -> int:
     parser.add_argument("--save-scores", default=None,
                         help="per-clip labels/probs (.npz, clustered by speaker) for eot.stats; with several "
                              "delays the delay is appended to the file name")
+    parser.add_argument("--reached", action="store_true",
+                        help="at each delay keep only clips whose trailing silence is at least that long: the "
+                             "check would really happen (a later check in a staged rule). Without it, clips with "
+                             "less silence are cut at the clip end")
     args = parser.parse_args()
 
     t0 = time.time()
@@ -207,16 +211,22 @@ def main() -> int:
     print(HEADER)
     print("-" * len(HEADER))
     report["by_delay"] = {}
+    all_labels, all_genders = labels, genders
     for delay in args.delays:
+        sel = (silence >= delay - 1e-6) if args.reached else np.ones(len(audio), dtype=bool)
+        labels, genders = all_labels[sel], all_genders[sel]
+        if args.reached:
+            print(f"reached {delay:.2f}s: {int(sel.sum()):,} clips ({int(labels.sum()):,} shift / "
+                  f"{int((~labels).sum()):,} hold)")
         # 2. the baseline's entire knowledge at time `delay` is one near-constant bit
-        base_at_d_scores = (silence >= delay).astype(np.float64)
+        base_at_d_scores = (silence[sel] >= delay).astype(np.float64)
         base_at_d = evaluate(labels, base_at_d_scores)
         print(base_at_d.row(f"baseline @ {delay:.2f}s"))
 
         # 3. the model, window cut at speech end + delay
         windows = np.stack([
             fit_window(a[: int(round((se + delay) * SAMPLE_RATE))], align="right")
-            for a, se in zip(audio, speech_end)
+            for a, se, keep in zip(audio, speech_end, sel) if keep
         ])
         probs = score_model(args.checkpoint, windows, args.device, args.batch)
         result = evaluate(labels, probs, groups={"gender": genders})
@@ -226,7 +236,7 @@ def main() -> int:
             out_scores = Path(args.save_scores)
             if len(args.delays) > 1:
                 out_scores = out_scores.with_name(f"{out_scores.stem}-{delay:.2f}{out_scores.suffix}")
-            save_scores(out_scores, labels, probs, [m["speaker"] for m in meta],
+            save_scores(out_scores, labels, probs, [m["speaker"] for m, keep in zip(meta, sel) if keep],
                         groups={"gender": genders}, model=args.checkpoint, data=args.data, delay=delay)
             print(f"    scores: {out_scores}")
         print(result.row(f"model    @ {delay:.2f}s"))
@@ -239,6 +249,7 @@ def main() -> int:
         print()
 
         report["by_delay"][f"{delay:.2f}"] = {
+            "clips": int(sel.sum()), "reached_only": bool(args.reached),
             "baseline_at_latency": {"auc_roc": base_at_d.auc_roc, "fpr": base_at_d.fpr,
                                     "fnr": base_at_d.fnr, "accuracy": base_at_d.accuracy},
             "model": {"auc_roc": result.auc_roc, "auc_pr": result.auc_pr,

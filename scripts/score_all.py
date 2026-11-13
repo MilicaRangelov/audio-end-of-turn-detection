@@ -44,8 +44,8 @@ SMART_TURN_DATA = REPO_ROOT / "data" / "raw" / "smart-turn-test" / "data"
 
 DEFAULT_MODELS = ["current", "seed0", "seed2", "gate-aug", "current-int8", "gate-aug-int8", "smart-turn"]
 CACHE_SETS = {"scicom-val": "val", "scicom-test13": "scicom-test13", "et-official": "et-test", "et-clean": "et-test2",
-              "ami-eval": "ami-eval"}
-ALL_SETS = [*CACHE_SETS, "et-clean-gate20", "krisp-0.2", "smart-turn"]
+              "ami-eval": "ami-eval", "ami-eval-dj": "ami-eval-dj", "et-clean-dj": "et-test2-dj"}
+ALL_SETS = [*CACHE_SETS, "et-clean-gate20", "krisp-0.2", "krisp-r0.5", "krisp-r0.8", "smart-turn"]
 
 
 def command(model_path: Path, is_onnx: bool, name: str, out: Path) -> list[str] | str:
@@ -65,6 +65,9 @@ def command(model_path: Path, is_onnx: bool, name: str, out: Path) -> list[str] 
     if name == "krisp-0.2":
         return [py, str(SCRIPTS / "eval_krisp.py"), "--checkpoint", str(model_path), "--delays", "0.2",
                 "--device", "cuda", "--json", str(out.with_suffix(".json")), "--save-scores", str(out)]
+    if name.startswith("krisp-r"):  # a later check: only clips whose silence reaches the delay
+        return [py, str(SCRIPTS / "eval_krisp.py"), "--checkpoint", str(model_path), "--delays", name[len("krisp-r"):],
+                "--reached", "--device", "cuda", "--json", str(out.with_suffix(".json")), "--save-scores", str(out)]
     if name == "smart-turn":
         if not SMART_TURN_DATA.exists():
             return "data/raw/smart-turn-test missing (python scripts/download_data.py smart-turn-test)"

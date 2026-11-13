@@ -164,6 +164,9 @@ def main() -> int:
     parser.add_argument("--match-n", type=int, default=2000, help="real clips sampled for --match-channel")
     parser.add_argument("--per-class", type=int, default=0, help="clips per class; 0 = all")
     parser.add_argument("--tail", type=float, default=DECISION_DELAY_S, help="seconds of noise-floor tail to append")
+    parser.add_argument("--tail-max", type=float, default=None,
+                        help="if set, each clip gets a tail drawn uniformly from [--tail, --tail-max] "
+                             "(decision at a random delay, as build_cache.py --delay-max)")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--batch", type=int, default=64)
     parser.add_argument("--device", default="cuda")
@@ -217,7 +220,7 @@ def main() -> int:
               f"median floor {np.median(targets[:, 1]):.5f}\n")
 
     # phase 2
-    print(f"phase 2: tail {args.tail:.2f}s + log-mel -> {root / 'mel.npy'}  ({len(selected) * 128000 / 2**30:.1f} GB)")
+    print(f"phase 2: tail {args.tail:.2f}{'' if args.tail_max is None else f'-{args.tail_max:.2f}'}s + log-mel -> {root / 'mel.npy'}  ({len(selected) * 128000 / 2**30:.1f} GB)")
     mel = create_mel(root, len(selected))
     rows: list[dict] = []
     for start in range(0, len(selected), args.batch):
@@ -228,11 +231,12 @@ def main() -> int:
             speech_end = audio.shape[0] / SAMPLE_RATE
             if targets is not None:
                 audio = match_channel(audio, targets[nrng.integers(len(targets))], nrng)
-            audio = append_tail(audio, args.tail, nrng)
+            tail = args.tail if args.tail_max is None else float(nrng.uniform(args.tail, args.tail_max))
+            audio = append_tail(audio, tail, nrng)
             windows.append(fit_window(audio, align="right"))
             rows.append(dict(language="zh", label=LABELS[cls], kind=cls, utterance=uid,
                              source_file=f"easy-turn/{src}", source_row=-1,
-                             end_s=speech_end + args.tail, speech_end_s=speech_end, pause_s=float("nan")))
+                             end_s=speech_end + tail, speech_end_s=speech_end, pause_s=float("nan")))
         feats = log_mel(np.stack(windows), device=args.device).to("cpu").numpy().astype(np.float16)
         mel[start : start + len(chunk)] = feats
         if (start // args.batch) % 50 == 0:
@@ -245,7 +249,7 @@ def main() -> int:
     counts = collections.Counter((r["kind"], r["label"]) for r in rows)
     meta = {
         "name": args.name, "source": "ASLP-lab/Easy-Turn", "split": args.split, "classes": args.classes,
-        "per_class": args.per_class, "tail_s": args.tail, "seed": args.seed, "rows": len(rows),
+        "per_class": args.per_class, "tail_s": args.tail, "tail_max_s": args.tail_max, "seed": args.seed, "rows": len(rows),
         "use_split": args.use_split, "split_manifest": args.split_manifest if args.use_split else None,
         "match_channel": args.match_channel,
         "shape": list(mel.shape), "dtype": "float16",

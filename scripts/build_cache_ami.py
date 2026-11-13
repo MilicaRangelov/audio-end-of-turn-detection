@@ -54,6 +54,10 @@ def main() -> int:
     ap.add_argument("--batch", type=int, default=64)
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--delay-max", type=float, default=None,
+                    help="if set, each window ends a delay drawn uniformly from [DECISION_DELAY_S, --delay-max] "
+                         "after speech end; windows whose silence is shorter than their delay are dropped "
+                         "(speech resumes / someone else speaks before that check)")
     args = ap.parse_args()
 
     root = CACHE / args.name
@@ -90,6 +94,14 @@ def main() -> int:
             if n[w.label] < args.per_class:
                 keep.append(w); n[w.label] += 1
         windows = keep
+    delays = None
+    if args.delay_max is not None:
+        drng = random.Random(args.seed + 1)
+        drawn = [drng.uniform(DECISION_DELAY_S, args.delay_max) for _ in windows]
+        kept = [(w, d) for w, d in zip(windows, drawn) if w.pause_s >= d]
+        print(f"random delay {DECISION_DELAY_S:g}-{args.delay_max:g} s: {len(kept):,} of {len(windows):,} windows "
+              f"have that much silence")
+        windows, delays = [w for w, _ in kept], [d for _, d in kept]
     counts = collections.Counter(w.kind for w in windows)
     print(f"{args.split}: {len(windows):,} windows {dict(counts)} from "
           f"{len({(w.meeting, w.agent) for w in windows})} speaker-channels; skipped {dict(skipped)} "
@@ -122,7 +134,7 @@ def main() -> int:
             if sr != SAMPLE_RATE:
                 audio = resample(audio, sr, SAMPLE_RATE)
             cur_key = key
-        end = w.speech_end_s + DECISION_DELAY_S
+        end = w.speech_end_s + (DECISION_DELAY_S if delays is None else delays[k])
         seg = audio[int(round(w.turn_start_s * SAMPLE_RATE)): int(round(end * SAMPLE_RATE))]
         pending.append(k); pending_audio.append(fit_window(seg, align="right"))
         rows[k] = dict(row=k, language="en", label=w.label, kind=w.kind, utterance=f"{w.meeting}.{w.agent}",
@@ -138,7 +150,7 @@ def main() -> int:
 
     pq.write_table(pa.Table.from_pylist(rows, schema=INDEX_SCHEMA), root / "index.parquet")
     meta = {"name": args.name, "source": "AMI full-corpus-ASR partition (CC BY 4.0)", "split": args.split,
-            "per_class": args.per_class, "delay_s": DECISION_DELAY_S, "seed": args.seed, "rows": len(windows),
+            "per_class": args.per_class, "delay_s": DECISION_DELAY_S, "delay_max_s": args.delay_max, "seed": args.seed, "rows": len(windows),
             "shape": list(mel.shape), "dtype": "float16", "counts": dict(counts), "skipped": dict(skipped),
             "built_utc": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     (root / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
