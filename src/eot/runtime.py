@@ -118,10 +118,10 @@ class EotScorer:
             self(np.zeros(SAMPLE_RATE, dtype=np.float32))
             return
         if not self.onnx:
-            from eot.model import EotModel
+            from eot.model import EotModel, whisper_dir_for
 
             state = torch.load(self.path, map_location=device)
-            self.net = EotModel(WHISPER, freeze_encoder=state["config"]["freeze"]).to(device).eval()
+            self.net = EotModel(whisper_dir_for(state), freeze_encoder=state["config"]["freeze"]).to(device).eval()
             self.net.load_state_dict(state["model"])
 
         self.scale, self.bias, cal_threshold, self.calibration = self._calibration(calibration)

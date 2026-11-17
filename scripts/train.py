@@ -39,6 +39,7 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from eot.augment import random_noise_gate, random_tail_swap  # noqa: E402
 from eot.dataset import open_datasets  # noqa: E402
+from eot.losses import training_loss  # noqa: E402
 from eot.metrics import HEADER, evaluate  # noqa: E402
 from eot.model import EotModel  # noqa: E402
 
@@ -64,6 +65,7 @@ def run_eval(model, loader, dataset, device, amp_dtype) -> tuple[dict, float]:
     labels = torch.cat(labels).numpy().astype(bool)
     rows = torch.cat(rows).numpy()
     probs = 1.0 / (1.0 + np.exp(-logits))
+    # Always plain BCE, whatever --loss trains with, so val loss stays comparable across runs.
     loss = float(F.binary_cross_entropy_with_logits(torch.from_numpy(logits), torch.from_numpy(labels.astype(np.float32))))
     groups = {"language": dataset.column("language")[rows]}
     if len(getattr(dataset, "caches", [])) > 1:
@@ -125,6 +127,15 @@ def main() -> int:
                         help="share of training windows whose last 200 ms are swapped with the tail of another "
                              "random window of the batch (any label; eot.augment.random_tail_swap). Removes the "
                              "'quiet tail = end' shortcut measured by scripts/tail_shortcut.py")
+    parser.add_argument("--loss", choices=["bce", "wbce", "pauc"], default="bce",
+                        help="training loss (eot.losses): bce = plain; wbce = pauses weighted by --pause-weight; "
+                             "pauc = BCE + --pauc-weight x pairwise hinge between the hardest --pauc-frac of ends "
+                             "and all pauses in the batch (targets FP@5%%FN)")
+    parser.add_argument("--pause-weight", type=float, default=2.0, help="wbce: weight of pause windows (ends = 1)")
+    parser.add_argument("--pauc-weight", type=float, default=1.0, help="pauc: weight of the pairwise term")
+    parser.add_argument("--pauc-frac", type=float, default=0.2,
+                        help="pauc: share of the lowest-scoring ends per batch used in the pairs")
+    parser.add_argument("--pauc-margin", type=float, default=1.0, help="pauc: hinge margin in logits")
     parser.add_argument("--whisper", default=str(WHISPER))
     args = parser.parse_args()
 
@@ -174,6 +185,11 @@ def main() -> int:
 
     gate_gen = torch.Generator().manual_seed(args.seed)
     print(f"gate {args.gate}: {cfg}")
+    if args.loss == "wbce":
+        print(f"loss: weighted BCE, pause weight {args.pause_weight:g}")
+    elif args.loss == "pauc":
+        print(f"loss: BCE + {args.pauc_weight:g} x pAUC hinge (hardest {args.pauc_frac:.0%} of ends, "
+              f"margin {args.pauc_margin:g})")
     if args.tail_swap_p:
         print(f"augmentation: tail swap on {args.tail_swap_p:.0%} of training windows (last 200 ms)")
     if args.gate_p:
@@ -206,7 +222,9 @@ def main() -> int:
                 mel = random_noise_gate(mel, args.gate_p, *args.gate_gap, generator=gate_gen)
             with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=amp_dtype is not None):
                 logits = model(mel)
-            loss = F.binary_cross_entropy_with_logits(logits.float(), y)
+            loss = training_loss(logits.float(), y, args.loss, pause_weight=args.pause_weight,
+                                 pauc_weight=args.pauc_weight, pauc_frac=args.pauc_frac,
+                                 pauc_margin=args.pauc_margin)
             optimiser.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -223,6 +241,9 @@ def main() -> int:
             "seconds": time.time() - t0,
         }
         line = f"epoch {epoch:>3}  loss {record['train_loss']:.4f}  acc {record['train_acc'] * 100:6.2f}%  {record['seconds']:.0f}s"
+        if device.type == "cuda":
+            record["peak_gpu_gb"] = torch.cuda.max_memory_allocated(device) / 1024 ** 3
+            line += f"  peak GPU {record['peak_gpu_gb']:.1f} GB"
 
         if val_loader is not None:
             result, val_loss = run_eval(model, val_loader, val_ds, device, amp_dtype)
@@ -251,16 +272,16 @@ def main() -> int:
             else:
                 score = -val_loss
             if args.save_every_epoch:
-                torch.save({"model": model.state_dict(), "config": cfg, "epoch": epoch},
+                torch.save({"model": model.state_dict(), "config": cfg, "whisper": Path(args.whisper).name, "epoch": epoch},
                            out / f"epoch-{epoch:02d}.pt")
             if score > best_val:
                 best_val, best_key = score, epoch
-                torch.save({"model": model.state_dict(), "config": cfg, "epoch": epoch}, out / "best.pt")
+                torch.save({"model": model.state_dict(), "config": cfg, "whisper": Path(args.whisper).name, "epoch": epoch}, out / "best.pt")
                 print_result(result, f"validation after epoch {epoch} (new best)")
         print(line, flush=True)
         history.append(record)
 
-    torch.save({"model": model.state_dict(), "config": cfg, "epoch": cfg["epochs"]}, out / "last.pt")
+    torch.save({"model": model.state_dict(), "config": cfg, "whisper": Path(args.whisper).name, "epoch": cfg["epochs"]}, out / "last.pt")
     (out / "history.json").write_text(json.dumps({"gate": args.gate, "config": cfg, "args": vars(args), "history": history}, indent=2), encoding="utf-8")
 
     final_train_acc = history[-1]["train_acc"]

@@ -30,6 +30,25 @@ from eot.config import WINDOW_FRAMES
 
 POSITIONS = WINDOW_FRAMES // 2  # conv2 has stride 2
 
+RAW = Path(__file__).resolve().parents[2] / "data" / "raw"
+# Head input = 2 x d_model (last frame + mean), so the head shape names the encoder.
+_BY_HEAD_WIDTH = {768: "whisper-tiny", 1024: "whisper-base", 1536: "whisper-small"}
+
+
+def whisper_dir_for(state: dict) -> Path:
+    """Encoder folder a checkpoint was trained with.
+
+    New checkpoints store it as state["whisper"] (folder name under data/raw).
+    Older ones (all Whisper-Tiny) are recognised from the head width.
+    """
+    name = state.get("whisper")
+    if name is None:
+        width = state["model"]["head.weight"].shape[1]
+        if width not in _BY_HEAD_WIDTH:
+            raise ValueError(f"cannot tell the encoder from head width {width}")
+        name = _BY_HEAD_WIDTH[width]
+    return RAW / Path(name).name
+
 
 class EotModel(nn.Module):
     def __init__(self, whisper_dir: str | Path, freeze_encoder: bool = False):

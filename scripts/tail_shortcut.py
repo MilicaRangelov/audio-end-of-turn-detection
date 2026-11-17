@@ -57,10 +57,10 @@ def load_model(path: str, device: str):
         import onnxruntime as ort
 
         return ort.InferenceSession(path, providers=["CPUExecutionProvider"])
-    from eot.model import EotModel
+    from eot.model import EotModel, whisper_dir_for
 
     state = torch.load(path, map_location=device)
-    model = EotModel(REPO_ROOT / "data" / "raw" / "whisper-tiny", freeze_encoder=state["config"]["freeze"]).to(device)
+    model = EotModel(whisper_dir_for(state), freeze_encoder=state["config"]["freeze"]).to(device)
     model.load_state_dict(state["model"])
     return model.eval()
 

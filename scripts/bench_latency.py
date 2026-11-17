@@ -66,11 +66,11 @@ def worker(args) -> dict:
 
     t0 = time.perf_counter()
     if backend.startswith("torch"):
-        from eot.model import EotModel
+        from eot.model import EotModel, whisper_dir_for
 
         device = "cuda" if cuda else "cpu"
         state = torch.load(args.checkpoint, map_location=device)
-        net = EotModel(WHISPER, freeze_encoder=state["config"]["freeze"]).to(device).eval()
+        net = EotModel(whisper_dir_for(state), freeze_encoder=state["config"]["freeze"]).to(device).eval()
         net.load_state_dict(state["model"])
 
         def run(feats: torch.Tensor) -> float:

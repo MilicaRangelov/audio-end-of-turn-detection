@@ -95,10 +95,10 @@ def score_model(checkpoint: str, windows: np.ndarray, device: str, batch: int) -
         return raw if raw.min() >= 0 and raw.max() <= 1 else sigmoid(raw)
     import torch
 
-    from eot.model import EotModel
+    from eot.model import EotModel, whisper_dir_for
 
     state = torch.load(checkpoint, map_location=device)
-    model = EotModel(WHISPER, freeze_encoder=state["config"]["freeze"]).to(device)
+    model = EotModel(whisper_dir_for(state), freeze_encoder=state["config"]["freeze"]).to(device)
     model.load_state_dict(state["model"])
     model.eval()
     out = []

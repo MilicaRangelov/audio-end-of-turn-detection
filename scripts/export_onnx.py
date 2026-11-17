@@ -40,7 +40,7 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from eot.cache import open_cache  # noqa: E402
 from eot.config import N_MELS, WINDOW_FRAMES  # noqa: E402
-from eot.model import EotModel  # noqa: E402
+from eot.model import EotModel, whisper_dir_for  # noqa: E402
 
 WHISPER = REPO_ROOT / "data" / "raw" / "whisper-tiny"
 
@@ -59,7 +59,7 @@ class Exported(nn.Module):
 
 def load(checkpoint: str) -> EotModel:
     state = torch.load(checkpoint, map_location="cpu")
-    net = EotModel(WHISPER, freeze_encoder=state["config"]["freeze"])
+    net = EotModel(whisper_dir_for(state), freeze_encoder=state["config"]["freeze"])
     net.load_state_dict(state["model"])
     return net.eval()
 

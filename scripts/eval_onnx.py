@@ -77,10 +77,10 @@ def main() -> int:
         mel_device = "cpu"
 
     if args.checkpoint:
-        from eot.model import EotModel
+        from eot.model import EotModel, whisper_dir_for
 
         state = torch.load(args.checkpoint, map_location=mel_device)
-        net = EotModel(REPO_ROOT / "data" / "raw" / "whisper-tiny", freeze_encoder=state["config"]["freeze"]).to(mel_device)
+        net = EotModel(whisper_dir_for(state), freeze_encoder=state["config"]["freeze"]).to(mel_device)
         net.load_state_dict(state["model"])
         net.eval()
 

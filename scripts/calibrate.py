@@ -55,11 +55,11 @@ CACHE = REPO_ROOT / "data" / "cache"
 
 def logits_torch(checkpoint: Path, mel: np.memmap, batch: int) -> np.ndarray:
     """fp32 logits (no autocast: bf16 rounding would end up in the fit)."""
-    from eot.model import EotModel
+    from eot.model import EotModel, whisper_dir_for
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     state = torch.load(checkpoint, map_location=device)
-    net = EotModel(WHISPER, freeze_encoder=state["config"]["freeze"]).to(device)
+    net = EotModel(whisper_dir_for(state), freeze_encoder=state["config"]["freeze"]).to(device)
     net.load_state_dict(state["model"])
     net.eval()
     out = []

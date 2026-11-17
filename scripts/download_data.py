@@ -176,6 +176,24 @@ SOURCES: dict[str, Source] = {
         note="Backbone model for speech recognition.",
         default_exclude=("*.msgpack", "*.h5", "*tf_model*", "*flax*"),
     ),
+    "whisper-base": Source(
+        repo_id="openai/whisper-base",
+        repo_type="model",
+        role="model",
+        license="Apache-2.0",
+        approx="~300 MB",
+        note="Larger backbone (T4/P6): 6 encoder layers x 512.",
+        default_exclude=("*.msgpack", "*.h5", "*tf_model*", "*flax*", "pytorch_model.bin"),
+    ),
+    "whisper-small": Source(
+        repo_id="openai/whisper-small",
+        repo_type="model",
+        role="model",
+        license="Apache-2.0",
+        approx="~1 GB",
+        note="Largest backbone tested (T4/P6): 12 encoder layers x 768.",
+        default_exclude=("*.msgpack", "*.h5", "*tf_model*", "*flax*", "pytorch_model.bin"),
+    ),
 }
 
 # Order that makes sense to download in: small and decisive first.

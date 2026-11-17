@@ -33,11 +33,11 @@ WHISPER = REPO_ROOT / "data" / "raw" / "whisper-tiny"
 
 
 def score_checkpoint(path: str, mel: np.memmap, batch: int, gate: float | None = None) -> np.ndarray:
-    from eot.model import EotModel
+    from eot.model import EotModel, whisper_dir_for
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     state = torch.load(path, map_location=device)
-    model = EotModel(WHISPER, freeze_encoder=state["config"]["freeze"]).to(device)
+    model = EotModel(whisper_dir_for(state), freeze_encoder=state["config"]["freeze"]).to(device)
     model.load_state_dict(state["model"])
     model.eval()
     out = []
