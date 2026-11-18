@@ -8,7 +8,8 @@ from eot.config import SAMPLE_RATE
 from eot.runtime import EotScorer, TurnDetector
 CHUNK = SAMPLE_RATE // 50
 MODELS = {"pauc": "runs/pauc-seed2/onnx/eot-int8.onnx", "combo": "runs/combo-seed2/onnx/eot-int8.onnx",
-          "smart-turn": "data/raw/smart-turn-v3/smart-turn-v3.2-cpu.onnx"}
+          "smart-turn": "data/raw/smart-turn-v3/smart-turn-v3.2-cpu.onnx",
+          "base": "runs/base-seed1/onnx/eot-int8.onnx"}
 
 class Multi:
     def __init__(self, drive):

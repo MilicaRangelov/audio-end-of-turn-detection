@@ -117,6 +117,8 @@ def main() -> int:
     parser.add_argument("--save-every-epoch", action="store_true",
                         help="also keep epoch-NN.pt for every epoch")
     parser.add_argument("--no-amp", action="store_true")
+    parser.add_argument("--grad-checkpoint", action="store_true",
+                        help="recompute encoder activations in backward: same maths, less GPU memory, slower")
     parser.add_argument("--gate-p", type=float, default=0.0,
                         help="share of training windows given a simulated noise-suppression gate "
                              "(eot.augment). Without it the model calls ~90%% of pauses 'end' on "
@@ -177,6 +179,9 @@ def main() -> int:
         val_loader = DataLoader(val_ds, batch_size=args.batch * 2, shuffle=False, pin_memory=True)
 
     model = EotModel(args.whisper, freeze_encoder=cfg["freeze"]).to(device)
+    if args.grad_checkpoint:
+        model.encoder.gradient_checkpointing_enable()
+        print("gradient checkpointing: on (encoder)")
     optimiser = torch.optim.AdamW(model.parameter_groups(cfg["head_lr"], cfg["encoder_lr"]), weight_decay=0.01)
     steps = cfg["epochs"] * len(train_loader)
     scheduler = torch.optim.lr_scheduler.OneCycleLR(
