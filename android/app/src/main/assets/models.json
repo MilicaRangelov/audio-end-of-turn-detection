@@ -1,0 +1,175 @@
+{
+ "sample_rate": 16000,
+ "window_samples": 128000,
+ "frontend": {
+  "file": "frontend.onnx",
+  "n_fft": 400,
+  "hop": 160,
+  "n_mels": 80,
+  "frames": 800
+ },
+ "vad": {
+  "file": "silero_vad.onnx",
+  "frame": 512,
+  "context": 64,
+  "on": 0.5,
+  "off": 0.35
+ },
+ "runtime": {
+  "delay_s": 0.2,
+  "fallback_s": 1.0,
+  "barge_in_min_s": 0.85,
+  "min_turn_s": 0.2,
+  "min_speech_frames": 2,
+  "silence_s": 0.7,
+  "classic_barge_in_s": 0.3,
+  "buffer_s": 10.0
+ },
+ "models": [
+  {
+   "key": "base",
+   "name": "Whisper-Base (base-seed1)",
+   "kind": "ours",
+   "input": "audio",
+   "output": "logit",
+   "output_kind": "logit",
+   "pad_side": "start",
+   "normalize": false,
+   "pre_roll_s": 0.2,
+   "threshold": 0.78,
+   "variants": {
+    "int8": {
+     "file": "base-int8.onnx",
+     "source": "runs/base-seed1/onnx/eot-int8.onnx",
+     "size_mb": 24.27,
+     "calibration": {
+      "method": "platt",
+      "scale": 0.9008711534776773,
+      "bias": 1.2677999260972739,
+      "threshold_5fn": 0.30032870022137753,
+      "entry": "eot-int8"
+     }
+    },
+    "fp32": {
+     "file": "base-fp32.onnx",
+     "source": "runs/base-seed1/onnx/eot-fp32.onnx",
+     "size_mb": 81.4,
+     "calibration": {
+      "method": "platt",
+      "scale": 1.0629880438514256,
+      "bias": 0.7860030677340131,
+      "threshold_5fn": 0.40345065889264603,
+      "entry": "pytorch"
+     }
+    }
+   }
+  },
+  {
+   "key": "pauc",
+   "name": "Whisper-Tiny (pauc-seed2)",
+   "kind": "ours",
+   "input": "audio",
+   "output": "logit",
+   "output_kind": "logit",
+   "pad_side": "start",
+   "normalize": false,
+   "pre_roll_s": 0.2,
+   "threshold": 0.78,
+   "variants": {
+    "int8": {
+     "file": "pauc-int8.onnx",
+     "source": "runs/pauc-seed2/onnx/eot-int8.onnx",
+     "size_mb": 10.67,
+     "calibration": {
+      "method": "platt",
+      "scale": 0.7605658720031421,
+      "bias": 0.9303675518577181,
+      "threshold_5fn": 0.2648699367681696,
+      "entry": "eot-int8"
+     }
+    },
+    "fp32": {
+     "file": "pauc-fp32.onnx",
+     "source": "runs/pauc-seed2/onnx/eot-fp32.onnx",
+     "size_mb": 32.26,
+     "calibration": {
+      "method": "platt",
+      "scale": 0.7329843965694421,
+      "bias": 0.6646258642306351,
+      "threshold_5fn": 0.37319261459517805,
+      "entry": "pytorch"
+     }
+    }
+   }
+  },
+  {
+   "key": "smart-turn",
+   "name": "smart-turn v3.2 (reference)",
+   "kind": "smart-turn",
+   "input": "audio",
+   "output": "logits",
+   "output_kind": "probability",
+   "pad_side": "end",
+   "normalize": true,
+   "pre_roll_s": 0.5,
+   "threshold": 0.5,
+   "variants": {
+    "int8": {
+     "file": "smart-turn-int8.onnx",
+     "source": "data/raw/smart-turn-v3/smart-turn-v3.2-cpu.onnx",
+     "size_mb": 9.4,
+     "calibration": null
+    }
+   }
+  }
+ ],
+ "parity": {
+  "clips": 40,
+  "criteria": {
+   "frontend": 0.0001,
+   "merge": 1e-05,
+   "fp32_dp": 0.001
+  },
+  "frontend": {
+   "max_abs_diff": 3.349781036376953e-05,
+   "mean_abs_diff": 8.182034605397348e-08
+  },
+  "base-int8": {
+   "merge_max_abs_diff": 0.0,
+   "vs_python_max_abs_dp": 0.03698098659515381,
+   "vs_python_mean_abs_dp": 0.010441807098686695,
+   "flips": 1,
+   "threshold": 0.8
+  },
+  "base-fp32": {
+   "merge_max_abs_diff": 0.0,
+   "vs_python_max_abs_dp": 3.725290298461914e-06,
+   "vs_python_mean_abs_dp": 4.142580962707143e-07,
+   "flips": 0,
+   "threshold": 0.8
+  },
+  "pauc-int8": {
+   "merge_max_abs_diff": 0.0,
+   "vs_python_max_abs_dp": 0.09672969579696655,
+   "vs_python_mean_abs_dp": 0.013236036524176598,
+   "flips": 0,
+   "threshold": 0.83
+  },
+  "pauc-fp32": {
+   "merge_max_abs_diff": 0.0,
+   "vs_python_max_abs_dp": 1.9669532775878906e-06,
+   "vs_python_mean_abs_dp": 2.5699847583382507e-07,
+   "flips": 0,
+   "threshold": 0.83
+  },
+  "smart-turn-int8": {
+   "merge_max_abs_diff": 0.0,
+   "vs_python_max_abs_dp": 0.14805933833122253,
+   "vs_python_mean_abs_dp": 0.006574149243533611,
+   "flips": 0,
+   "threshold": 0.5
+  },
+  "pass": true
+ },
+ "created": "2026-11-24 19:32"
+}

@@ -60,11 +60,11 @@ def describe(e: dict) -> str:
     what = {"end_of_turn": "ENDED your turn", "hold": "WAITED (you are not finished)",
             "barge_in": "STOPPED the bot (barge-in)", "backchannel": "kept the bot talking (backchannel)"}[e["type"]]
     bits = [what]
-    if e["reason"]:
+    if e.get("reason"):
         bits.append(f"[{e['reason']}]")
-    if e["p"] is not None:
+    if e.get("p") is not None:
         bits.append(f"P={e['p']:.2f}")
-    if e["speech_s"] is not None:
+    if e.get("speech_s") is not None:
         bits.append(f"after {e['speech_s']:.1f}s of speech")
     return " ".join(bits)
 
@@ -159,7 +159,7 @@ def report(sessions: list[Path], threshold: float | None) -> None:
                "backchannel": "kept talking over a real interruption"}
     groups: dict[str, list[str]] = {}
     for _, _, e, lab in rows:
-        groups.setdefault(e["type"] + (f" ({e['reason']})" if e["reason"] else ""), []).append(lab)
+        groups.setdefault(e["type"] + (f" ({e['reason']})" if e.get("reason") else ""), []).append(lab)
     for g, labs in sorted(groups.items()):
         print(f"{g:<26}{len(labs):>5}{labs.count('right'):>7}{labs.count('wrong'):>7}{labs.count('unsure'):>8}"
               f"   {meaning.get(g, '')}")
@@ -167,7 +167,7 @@ def report(sessions: list[Path], threshold: float | None) -> None:
     # Truth for every labelled end-of-turn model call (bot silent).
     y, p = [], []
     for _, _, e, lab in rows:
-        if e["p"] is None or e["bot_speaking"] or lab == "unsure" or e["type"] not in ("hold", "end_of_turn"):
+        if e.get("p") is None or e.get("bot_speaking") or lab == "unsure" or e["type"] not in ("hold", "end_of_turn"):
             continue
         finished = (e["type"] == "end_of_turn") == (lab == "right")
         y.append(finished)
@@ -179,13 +179,57 @@ def report(sessions: list[Path], threshold: float | None) -> None:
     print(f"\nmodel calls with a truth label: {y.size} ({int(y.sum())} finished, {int((~y).sum())} not finished)")
     print(f"AUC-ROC on this voice: {auc_roc(y, p):.3f}\n")
     print(f"{'threshold':>10}{'cut-ins':>12}{'late':>10}   cut-in = ended although not finished; late = held although finished")
-    thresholds = sorted({0.1, 0.149, 0.2, 0.3, 0.4, 0.5, 0.6} | ({threshold} if threshold else set()))
+    thresholds = sorted({0.1, 0.149, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.75, 0.8, 0.85, 0.9} | ({threshold} if threshold else set()))
     for t in thresholds:
         end = p >= t
         cut = (end & ~y).sum() / max((~y).sum(), 1)
         late = (~end & y).sum() / max(y.sum(), 1)
         mark = "  <- deployed" if abs(t - 0.149) < 1e-3 else ""
         print(f"{t:>10.3f}{cut * 100:>11.0f}%{late * 100:>9.0f}%{mark}")
+    per_model_report(sessions)
+
+
+def per_model_report(sessions: list[Path]) -> None:
+    """Phone sessions (Android app): every pause was also scored by the models that did not decide
+    ("probe" records). With the truth from the labels, compare all models on the same pauses."""
+    by_model: dict[str, tuple[list[bool], list[float]]] = {}
+    for s in sessions:
+        events, labels = load(s)
+        probes = {round(e["speech_end_t"], 3): e["models"] for e in events if e["type"] == "probe"}
+        if not probes:
+            continue
+        for i, lab in labels["labels"].items():
+            e = events[int(i)]
+            if (lab == "unsure" or e.get("bot_speaking") or e["type"] not in ("hold", "end_of_turn")
+                    or e.get("reason") not in ("eot", "", None) or "speech_end_t" not in e):
+                continue
+            finished = (e["type"] == "end_of_turn") == (lab == "right")
+            ps = {k: v["p"] for k, v in probes.get(round(e["speech_end_t"], 3), {}).items()}
+            if e.get("p") is not None and e.get("rule", "").startswith("staged:"):
+                ps[e["rule"].split(":", 1)[1]] = e["p"]
+            for k, v in ps.items():
+                by_model.setdefault(k, ([], []))[0].append(finished)
+                by_model[k][1].append(v)
+    if not by_model:
+        return
+    print()
+    print("ALL MODELS on the same labelled pauses (phone sessions; P at speech end + 0.2 s)")
+    ts = (0.5, 0.6, 0.7, 0.75, 0.8, 0.85, 0.9)
+    print(f"{'model':<12}{'n':>4}{'ends':>6}{'AUC':>7}   " + "  ".join(f"cut/late@{t:.2f}" for t in ts))
+    for k in ("pauc", "base", "smart-turn"):
+        if k not in by_model:
+            continue
+        y, p = np.array(by_model[k][0], bool), np.array(by_model[k][1])
+        if y.all() or not y.any():
+            print(f"{k:<12}{y.size:>4}   one class only")
+            continue
+        cells = []
+        for t in ts:
+            cut = ((p >= t) & ~y).sum() / (~y).sum()
+            late = ((p < t) & y).sum() / y.sum()
+            cells.append(f"{cut * 100:>5.0f}% / {late * 100:>3.0f}%")
+        print(f"{k:<12}{y.size:>4}{int(y.sum()):>6}{auc_roc(y, p):>7.3f}   " + "   ".join(cells))
+    print("cut = share of NOT-finished pauses the model would end (cut-in); late = share of finished turns it would hold")
 
 
 def main() -> int:
