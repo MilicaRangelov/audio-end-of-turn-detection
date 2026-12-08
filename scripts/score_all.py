@@ -15,6 +15,7 @@ Sets:
     krisp-0.2        Krisp at 0.2 s, clustered by speaker (.pt only)
     smart-turn       smart-turn-v3.2 test, 23 languages (needs data/raw/smart-turn-test)
     ami-eval         AMI eval meetings: real English conversation, 12 speakers (scripts/build_cache_ami.py)
+    juznevesti       JuzneVesti-SR: Serbian interviews, host/guest turns, never trained on (scripts/build_cache_juznevesti.py)
     rob-<src>-<cond> room-acoustics test caches (scripts/build_cache_acoustic.py), clustered by speaker;
                      --sets rob picks every rob-* cache that exists
 
@@ -44,7 +45,8 @@ SMART_TURN_DATA = REPO_ROOT / "data" / "raw" / "smart-turn-test" / "data"
 
 DEFAULT_MODELS = ["current", "seed0", "seed2", "gate-aug", "current-int8", "gate-aug-int8", "smart-turn"]
 CACHE_SETS = {"scicom-val": "val", "scicom-test13": "scicom-test13", "et-official": "et-test", "et-clean": "et-test2",
-              "ami-eval": "ami-eval", "ami-eval-dj": "ami-eval-dj", "et-clean-dj": "et-test2-dj"}
+              "ami-eval": "ami-eval", "ami-eval-dj": "ami-eval-dj", "et-clean-dj": "et-test2-dj",
+              "juznevesti": "juznevesti"}
 ALL_SETS = [*CACHE_SETS, "et-clean-gate20", "krisp-0.2", "krisp-r0.5", "krisp-r0.8", "smart-turn"]
 
 
