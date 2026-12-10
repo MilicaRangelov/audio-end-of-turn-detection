@@ -30,6 +30,7 @@ android/     Android app (Kotlin): live voice bot and on-device benchmark, see a
 ```
 
 Data (`data/`), trained models and results (`runs/`) and `*.onnx` files are not in git.
+The trained models (Tiny, Base, Small; PyTorch checkpoints, ONNX fp32/int8, calibration) are available on request.
 
 ## Setup
 
@@ -81,3 +82,7 @@ Model names such as `base-s0` are defined in `src/eot/registry.py`.
 | Krisp turn-taking test | test only | see source |
 | Smart Turn v3.2 test | test only | see source |
 | JuzneVesti-SR (Serbian interviews) | test only | CC BY-SA 4.0 |
+
+## Licence
+
+The code is released under the MIT licence (see `LICENSE`). The datasets keep their own licences (table above).
