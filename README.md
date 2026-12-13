@@ -82,7 +82,3 @@ Model names such as `base-s0` are defined in `src/eot/registry.py`.
 | Krisp turn-taking test | test only | see source |
 | Smart Turn v3.2 test | test only | see source |
 | JuzneVesti-SR (Serbian interviews) | test only | CC BY-SA 4.0 |
-
-## Licence
-
-The code is released under the MIT licence (see `LICENSE`). The datasets keep their own licences (table above).
